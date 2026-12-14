@@ -23,6 +23,11 @@ const slug = (s: string) => s.replace(/œ/g, 'oe').replace(/Œ/g, 'Oe').replace(
   .normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const ROMAN: Record<string, number> = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6 };
 const event = (e?: string) => (e && /^Noël/.test(e) ? 'noel' : undefined);
+// "Noël 2026" names the edition `noel-2026`, entered with its dates in the admin.
+const edition = (e?: string) => {
+  const year = e && event(e) && /\b(\d{4})\b/.exec(e)?.[1];
+  return year ? `${event(e)}-${year}` : undefined;
+};
 
 // One op per row; later calls for the same row add fields without overwriting set ones.
 const TABLE_ORDER = [
@@ -140,7 +145,7 @@ for (const i of d.items) {
   const id = item(i.name, {
     image: x.items[i.name], description: i.desc, category: listValue('item_categories', i.cat), slot: listValue('slots', i.slot),
     weapon_type: listValue('weapon_types', i.type), class: listValue('classes', i.cls), level: i.level,
-    rarity: listValue('rarities', i.rarity), weight: i.weight, sell_price: i.sell, event: event(i.event),
+    rarity: listValue('rarities', i.rarity), weight: i.weight, sell_price: i.sell, event: event(i.event), edition: edition(i.event),
     requires_allegiance: x.itemInfo[i.name]?.requiresAllegiance,
   });
   for (const [stat, value] of Object.entries(i.stats ?? {})) {
@@ -183,7 +188,7 @@ for (const m of d.monsters) {
   for (const l of m.locs ?? []) {
     put('spawns', { mob: id, map: map(l.mapId, l.map), x: l.at[0], y: l.at[1], variant: '' }, { group_size: l.qty });
   }
-  for (const l of m.loot ?? []) put('drops', { mob: id, item: item(l.item) }, { event: event(l.event) });
+  for (const l of m.loot ?? []) put('drops', { mob: id, item: item(l.item) }, { event: event(l.event), edition: edition(l.event) });
 }
 
 for (const n of d.npcs) {

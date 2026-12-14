@@ -995,6 +995,7 @@ function overview(table, row, params) {
   }
   if (table === 'quests') return questWalkthrough(row);
   if (table === 'items') return itemVersions(row);
+  if (table === 'events') return eventDates(row);
   if (table === 'mobs') {
     const byMap = new Map();
     for (const s of live('spawns').filter((x) => x.mob === row.id)) (byMap.get(s.map) || byMap.set(s.map, []).get(s.map)).push([s.x, s.y]);
@@ -1013,6 +1014,24 @@ function overview(table, row, params) {
   return null;
 }
 const parseCells = (s) => (s ? s.split(';').map((c) => c.split(',').map(Number)).filter((c) => c.length === 2 && c.every(Number.isFinite)) : []);
+
+// ── Événements ──
+const fmtDay = (d) => (d ? d.split('-').reverse().join('/') : '?');
+/** An event's editions with their dates, the running one first. */
+function eventDates(ev) {
+  const today = new Date().toISOString().slice(0, 10);
+  const eds = live('event_editions').filter((e) => e.event === ev.id).sort((a, b) => b.start.localeCompare(a.start));
+  const prefill = { event: ev.id, id: `${ev.id}-${today.slice(0, 4)}` };
+  return h('div', { class: 'section card' }, h('div', { class: 'card-head' }, icon('clock', 14), h('h3', {}, 'Dates'),
+    S.me.role === 'admin' && btn('Nouvelle édition', { icon: 'plus', small: true, href: `#/new/event_editions?prefill=${encodeURIComponent(JSON.stringify(prefill))}` })),
+    h('div', { class: 'body' }, eds.length ? h('ul', { class: 'hist' }, eds.map((e) => {
+      const running = e.start <= today && (!e.end || today <= e.end);
+      const n = Object.keys(S.schema.tables).filter((t) => S.schema.tables[t].content).reduce((k, t) => k + live(t).filter((r) => r.edition === e.id).length, 0);
+      return h('li', {}, h('a', { href: linkTo('event_editions', e) }, e.id), ' : ',
+        e.end ? `du ${fmtDay(e.start)} au ${fmtDay(e.end)}` : `depuis le ${fmtDay(e.start)}, fin inconnue`,
+        running && [' ', h('span', { class: 'chip hi' }, 'en cours')], h('span', { class: 'muted' }, ` · ${n} ligne${n > 1 ? 's' : ''}`));
+    })) : h('div', { class: 'muted' }, 'Aucune date : ajoute une édition (une par année pour un événement qui revient).')));
+}
 
 // ── Versions d'objets ──
 /** The versions of an item side by side: image, faction, and what each changes from the item. */
