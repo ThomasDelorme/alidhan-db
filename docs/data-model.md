@@ -132,6 +132,10 @@ version, ex. `bouclier-leger` + `vert`) avec sa faction, son image, sa descripti
 sa rareté, son poids et son prix de revente ; si ses bonus changent, ils sont tous dans `item_variant_stats` et
 remplacent ceux de l'objet. Le reste est celui de l'objet.
 
+Une version se repère à son image ou à sa description : deux relevés du même nom avec une autre image ou une
+autre description sont deux versions. Elle prend le nom de ce que son image ajoute (`bouclier_leger_vert` →
+`vert`) ; à image égale, celui de la faction que nomme sa description (`vert-cartel`), sinon un numéro.
+
 Ce qui nomme un objet (butin, récompense, recette) nomme l'objet ; un marchand (`shop_items`), un butin
 (`drops`) ou une récompense (`quest_rewards`) qui donne une version précise l'indique dans `variant`. Sans
 version, une récompense donne celle de la faction du joueur.

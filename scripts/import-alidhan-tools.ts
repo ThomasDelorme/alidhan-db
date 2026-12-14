@@ -56,8 +56,9 @@ const faction = (name?: string) => {
 };
 for (const f of ['Cartel de Brumebois', 'Royalistes', 'Exilés', 'Brigands', 'Ermites']) faction(f);
 
-// Item versions: several images under one name, or one image whose description names a faction ("Modèle
-// cartellois", "Marque d'appartenance au Cartel"). A version is named after what its image adds (bandeau_vert → vert).
+// Item versions: several images or descriptions under one name, or one whose description names a faction ("Modèle
+// cartellois", "Marque d'appartenance au Cartel"). A version is named after what its image adds (bandeau_vert → vert),
+// else after its faction, else numbered.
 const FACTION_WORDS: [RegExp, string][] = [
   [/cartel/i, 'Cartel de Brumebois'], [/royalist/i, 'Royalistes'], [/exil/i, 'Exilés'], [/brigand/i, 'Brigands'], [/ermite/i, 'Ermites'],
 ];
@@ -65,17 +66,29 @@ const factionOfText = (t?: string) => {
   const m = /(?:mod[èe]le|appartenance)\s+(?:au |aux |à la |à l'|des |du )?([^.]+)/i.exec(t ?? '');
   return m ? FACTION_WORDS.find(([re]) => re.test(m[1]))?.[1] : undefined;
 };
-const versionNames = (images: string[]) => {
-  const base = images.map((p) => p.split('/').pop()!.replace(/\.png$/, ''));
-  if (base.length === 1) return [slug(base[0].split('_').pop()!)];
-  let prefix = 0;
-  while (base.every((b) => b[prefix] === base[0][prefix]) && prefix < base[0].length) prefix++;
-  return base.map((b) => slug(b.slice(prefix)) || slug(b));
+const versionNames = (versions: { image: string; description?: string }[]) => {
+  const base = versions.map((v) => v.image.split('/').pop()!.replace(/\.png$/, ''));
+  let names: string[];
+  if (base.length === 1) names = [slug(base[0].split('_').pop()!)];
+  else {
+    let prefix = 0;
+    while (base.every((b) => b[prefix] === base[0][prefix]) && prefix < base[0].length) prefix++;
+    names = base.map((b) => slug(b.slice(prefix)) || slug(b.split('_').pop()!));
+  }
+  // Same image, other description: the faction it names, else a number.
+  const used = new Set<string>();
+  return names.map((n, i) => {
+    const f = factionOfText(versions[i].description);
+    let name = names.filter((m) => m === n).length > 1 && f ? `${n}-${factionId(f)}` : n;
+    for (let k = 2; used.has(name); k++) name = `${n}-${k}`;
+    used.add(name);
+    return name;
+  });
 };
 const variantOfImage = new Map<string, string>();
 const variantSold = (npcKey: string, name: string, id: string) => {
   const image = x.stockImages[npcKey]?.[name];
-  return image ? variantOfImage.get(`${id}|${image}`) : undefined;
+  return (image && variantOfImage.get(`${id}|${image}`)) || undefined;
 };
 const mapName = new Map<string, string>();
 for (const m of d.maps) mapName.set(m.id, m.name);
@@ -135,18 +148,21 @@ for (const i of d.items) {
   }
   const versions = x.itemVersions[i.name] ?? [];
   if (versions.length > 1 || versions.some((v: any) => factionOfText(v.description))) {
-    const names = versionNames(versions.map((v: any) => v.image));
+    const names = versionNames(versions);
+    const images = new Set(versions.map((v: any) => v.image));
     const same = (a?: Record<string, number>, b?: Record<string, number>) => JSON.stringify(Object.entries(a ?? {}).sort()) === JSON.stringify(Object.entries(b ?? {}).sort());
     versions.forEach((v: any, n: number) => {
       const variant = names[n];
       const f = factionOfText(v.description);
-      variantOfImage.set(`${id}|${v.image}`, variant);
+      // A shop is known by the image it shows: only a version with an image of its own can be told apart.
+      const k = `${id}|${v.image}`;
+      variantOfImage.set(k, variantOfImage.has(k) ? '' : variant);
       const differs = (a: unknown, b: unknown) => (a != null && a !== b ? a : undefined);
       put('item_variants', { item: id, variant }, {
         faction: faction(f), image: v.image, description: v.description, level: differs(v.level, i.level),
         rarity: listValue('rarities', differs(v.rarity, i.rarity) as string | undefined), weight: differs(v.weight, i.weight), sell_price: differs(v.sell, i.sell),
         to_check: versions.length > 1
-          ? `Version déduite : même nom, autre image${f ? ' ; faction lue dans la description' : ''}.`
+          ? `Version déduite : même nom, autre ${images.size > 1 ? 'image' : 'description'}${f ? ' ; faction lue dans la description' : ''}.`
           : 'Version déduite : la description nomme une faction, les autres couleurs restent à relever.',
       });
       if (versions.length > 1 && v.stats && !same(v.stats, i.stats)) {

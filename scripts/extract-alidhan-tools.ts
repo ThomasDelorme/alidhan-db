@@ -64,11 +64,18 @@ for (const m of all('maps')) {
   }
 }
 
-// Versions of an item: one per image seen under its name (recorder 9.46 keeps them; before, only the last one).
+// Versions of an item: one per image and description seen under its name (recorder 9.47; 9.46 by image only;
+// before, only the last one). A sighting without description joins a described version with the same image.
 const itemVersions: Record<string, any[]> = {};
 for (const i of all('items')) {
   const seen = Object.values<any>(i.versions ?? {});
-  const list = seen.length ? seen : [i];
+  const byKey = new Map<string, any>();
+  for (const v of (seen.length ? seen : [i]).sort((a, b) => (a.lastSeen ?? 0) - (b.lastSeen ?? 0))) {
+    const k = `${v.image}|${v.description?.trim() ?? ''}`;
+    byKey.set(k, { ...byKey.get(k), ...Object.fromEntries(Object.entries(v).filter(([, x]) => x != null)) });
+  }
+  const described = new Set([...byKey.values()].filter((v) => v.description).map((v) => v.image));
+  const list = [...byKey.values()].filter((v) => v.description || !described.has(v.image));
   itemVersions[i.name] = list.filter((v) => path(v.image)).map((v) => ({
     image: path(v.image), description: v.description, level: v.level, rarity: v.rarity, weight: v.weight, sell: v.sellValue,
     stats: v.characteristics ? Object.fromEntries(Object.entries<number>(v.characteristics).filter(([, n]) => n)) : undefined,
