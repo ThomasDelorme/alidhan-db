@@ -7,7 +7,9 @@ import { readFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
 const dry = args.includes('--dry');
-const [file, extrasFile, aliwikiFile] = args.filter((a) => a !== '--dry');
+// Also marks rows that already exist as to check (normally only rows the import creates or completes are).
+const markChecks = args.includes('--mark-checks');
+const [file, extrasFile, aliwikiFile] = args.filter((a) => !a.startsWith('--'));
 const url = process.env.DB_URL;
 const token = process.env.DB_TOKEN;
 if (!file || !extrasFile || (!dry && (!url || !token))) {
@@ -114,7 +116,11 @@ for (const i of d.items) {
   // A faction's mark: the same item in each faction's colour, named after the image (bandeau_vert → vert).
   const mark = /appartenance (?:au|aux|à la|à l') ?(.+?)\.?$/i.exec(i.desc ?? '');
   const colour = /_([a-z]+)\.png$/.exec(x.items[i.name] ?? '')?.[1];
-  if (mark && colour) put('item_variants', { item: id, variant: colour }, { faction: faction(mark[1]), image: x.items[i.name], description: i.desc });
+  if (mark && colour) {
+    put('item_variants', { item: id, variant: colour }, {
+      faction: faction(mark[1]), image: x.items[i.name], description: i.desc, to_check: 'Version déduite de la description et de la couleur de l’image.',
+    });
+  }
   for (const [stat, value] of Object.entries(i.stats ?? {})) {
     if (value) put('item_stats', { item: id, stat: listValue('stats', stat) }, { value });
   }
@@ -204,7 +210,12 @@ for (const q of d.quests) {
     for (const n of others) put('quest_step_npcs', { quest: id, step, npc: npc(n) });
     let need = 0;
     const cls = classOf(q.name, s.needs ?? []);
-    for (const n of s.needs ?? []) put('quest_step_needs', { quest: id, step, need: need++ }, { kind: 'item', target: item(n.item), quantity: n.qty, class: cls });
+    for (const n of s.needs ?? []) {
+      put('quest_step_needs', { quest: id, step, need: need++ }, {
+        kind: 'item', target: item(n.item), quantity: n.qty, class: cls,
+        to_check: cls && `Classe déduite : ces besoins sont ceux qu'ali-wiki donne pour un ${cls}.`,
+      });
+    }
     for (const k of s.kills ?? []) {
       if (d.monsters.some((m: any) => m.name === k.monster)) put('quest_step_needs', { quest: id, step, need: need++ }, { kind: 'mob', target: slug(k.monster), quantity: k.qty });
     }
@@ -238,7 +249,7 @@ for (const q of d.quests) {
     } else if (g.kind === 'choice') {
       const c = choice++;
       const kind = choiceKind(g.branches.map((b: any) => b.label ?? ''));
-      put('quest_choices', { quest: id, choice: c }, { kind, step: at(g.step) });
+      put('quest_choices', { quest: id, choice: c }, { kind, step: at(g.step), to_check: 'Sorte de choix devinée d’après les réponses.' });
       g.branches.forEach((b: any, option: number) => {
         put('quest_options', { quest: id, choice: c, option }, { label: b.label, correct: kind === 'quiz' ? !!b.reward : undefined });
         give(b.reward, { step: at(g.step), choice: c, option });
@@ -255,24 +266,46 @@ for (const group of x.exclusive ?? []) {
   for (const a of group) for (const b of group) if (a !== b) put('quest_prereqs', { quest: quest(a), required: quest(b) }, { kind: 'excludes' });
 }
 
-// Dialogues, tied to the quest step they complete when the tool links them ('__start__': the one offering it).
-for (const g of Object.values<any>(x.dialogs)) {
-  let quest_: string | undefined;
-  let step: number | undefined;
-  if (g.anchor) {
-    const q = d.quests.find((q: any) => q.name === g.anchor.quest);
-    if (q) {
-      quest_ = quest(q.name);
-      const i = (q.steps ?? []).findIndex((s: any) => s.text === g.anchor.after);
-      step = i >= 0 ? i : undefined;
-    }
+// Dialogues, in the order the tool places them in each quest: by step ('-1': the one offering the quest), then in
+// the order first seen. A place the tool deduced is marked to check. Reminders follow the dialogue they repeat.
+const placed = new Set<string>();
+for (const q of d.quests) {
+  const count = new Map<number, number>();
+  for (const p of q.dialogs ?? []) {
+    const id = x.dialogIds[p.key];
+    const g = id && x.dialogs[`${p.key.split('|')[0]}|${id}`];
+    if (!g || placed.has(`${g.npc}|${id}`)) continue;
+    placed.add(`${g.npc}|${id}`);
+    const order = count.get(p.step) ?? 0;
+    count.set(p.step, order + 1);
+    put('dialogs', { npc: npc(g.npc), dialog: id }, {
+      quest: quest(q.name), step: p.step >= 0 ? p.step : undefined, order,
+      to_check: p.deduced ? 'Place dans la quête déduite par l’outil (la quête en cours quand le PNJ l’a dit).' : undefined,
+    });
   }
-  put('dialogs', { npc: npc(g.npc), dialog: g.id }, { text: g.text, opens: g.opens || undefined, quest: quest_, step });
 }
-for (const g of Object.values<any>(x.dialogs)) {
+const reminder = new Map<string, string>();
+for (const [key, main] of Object.entries<string>(d.dialogVariants ?? {})) {
+  const [id, mainId] = [x.dialogIds[key], x.dialogIds[main]];
+  if (id && mainId && id !== mainId) reminder.set(`${key.split('|')[0]}|${id}`, mainId);
+}
+const dialogs = Object.values<any>(x.dialogs).sort((a, b) => Number(reminder.has(`${a.npc}|${a.id}`)) - Number(reminder.has(`${b.npc}|${b.id}`)));
+for (const g of dialogs) {
+  put('dialogs', { npc: npc(g.npc), dialog: g.id }, { text: g.text, opens: g.opens || undefined, variant_of: reminder.get(`${g.npc}|${g.id}`) });
+}
+// Answers; one whose words are those of a quest's option is that choice.
+const questOf = new Map<string, string>();
+for (const [k, r] of rows) if (r.table === 'dialogs' && r.set.quest) questOf.set(`${r.key.npc}|${r.key.dialog}`, r.set.quest as string);
+const optionRows = [...rows.values()].filter((r) => r.table === 'quest_options');
+for (const g of dialogs) {
   g.options.forEach((label: string, option: number) => {
     const next = g.next[option];
-    put('dialog_options', { npc: g.npc, dialog: g.id, option }, { label, next: next && x.dialogs[`${g.npc}|${next}`] ? next : undefined });
+    const q = questOf.get(`${g.npc}|${g.id}`);
+    const qo = q && optionRows.find((r) => r.key.quest === q && r.set.label === label);
+    put('dialog_options', { npc: g.npc, dialog: g.id, option }, {
+      label, next: next && x.dialogs[`${g.npc}|${next}`] ? next : undefined,
+      quest: qo ? q : undefined, choice: qo?.key.choice, quest_option: qo?.key.option,
+    });
   });
 }
 
@@ -326,6 +359,8 @@ async function send(source: string, all: any[]) {
     const row = existing.get(o.table + JSON.stringify(o.key));
     if (!row) return [o];
     const set = Object.fromEntries(Object.entries(o.set ?? {}).filter(([k]) => row[k] === null || row[k] === undefined));
+    // A cleared `to_check` means a person checked the row: set again only with a newly deduced value.
+    if ('to_check' in set && !markChecks && Object.keys(set).length === 1) delete set.to_check;
     return Object.keys(set).length ? [{ ...o, set }] : [];
   });
   console.log(`${source}: ${todo.length} rows to write`);

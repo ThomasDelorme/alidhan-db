@@ -169,6 +169,13 @@ describe('writing', () => {
       { table: 'dialog_options', key: { npc: 'merchant:7', dialog: 'a1', option: 0 }, set: { label: 'Voilà', next: 'b2' } },
     ]);
     expect(r.status).toBe(200);
+    const more = await write(alice.token, [
+      { table: 'dialogs', key: { npc: 'merchant:7', dialog: 'c3' }, set: { text: 'Où sont mes 15 bandeaux ?', variant_of: 'b2', to_check: 'Place déduite' } },
+      { table: 'dialogs', key: { npc: 'merchant:7', dialog: 'b2' }, set: { order: 1 } },
+    ]);
+    expect(more.status).toBe(200);
+    const orphan = await write(alice.token, [{ table: 'dialogs', key: { npc: 'merchant:7', dialog: 'd4' }, set: { text: 'x', variant_of: 'nope' } }]);
+    expect(orphan.status).toBe(400);
     const bad = await write(alice.token, [{ table: 'shop_items', key: { npc: 'merchant:7', item: 'bandeau' }, set: { variant: 'rouge' } }]);
     expect(bad.body.error).toMatch(/item_variants/);
     const dangling = await write(alice.token, [{ table: 'dialog_options', key: { npc: 'merchant:7', dialog: 'a1', option: 1 }, set: { label: 'Non', next: 'zz' } }]);
@@ -302,6 +309,32 @@ describe('images', () => {
     expect(r.body).toMatchObject({ present: ['monsters/ent.png'], copied: [], failed: [] });
     const s = await call('POST', '/v1/admin/images/status', { token: root, body: { paths: ['monsters/ent.png', 'items/x.png'] } });
     expect(s.body).toMatchObject({ enabled: true, present: ['monsters/ent.png'], used_bytes: 4, objects: 1 });
+  });
+});
+
+describe('image upload', () => {
+  const put = (path: string, token: string | undefined, body: BodyInit, type = 'image/png') =>
+    (exports_ as any).default.fetch(new Request('https://db.test/v1/admin/images/' + path, {
+      method: 'PUT', body, headers: { 'content-type': type, ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    }));
+  let exports_: unknown;
+  beforeEach(async () => { exports_ = (await import('cloudflare:workers')).exports; });
+
+  it('stores an image sent by an admin, then keeps it', async () => {
+    const path = 'maps/cyrosh/vallee_ceth2-395e55c4a4f82cd8.png';
+    const r = await put(path, root, new Uint8Array([137, 80, 78, 71]));
+    expect(await r.json()).toMatchObject({ ok: true, stored: true });
+    expect((await env.IMAGES.get(path))?.httpMetadata?.contentType).toBe('image/png');
+    expect(await (await put(path, root, new Uint8Array([1, 2]))).json()).toMatchObject({ present: true });
+    expect((await env.IMAGES.get(path))?.size).toBe(4);
+  });
+
+  it('refuses contributors, odd paths and non-images', async () => {
+    expect((await put('maps/a.png', alice.token, new Uint8Array([1]))).status).toBe(403);
+    expect((await put('maps/a.png', undefined, new Uint8Array([1]))).status).toBe(401);
+    expect((await put('..%2Fa.png', root, new Uint8Array([1]))).status).toBe(400);
+    expect((await put('maps/a.png', root, '<svg/>', 'image/svg+xml')).status).toBe(415);
+    expect((await put('maps/a.png', root, new Uint8Array(0))).status).toBe(413);
   });
 });
 

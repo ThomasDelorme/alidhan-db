@@ -42,7 +42,7 @@ const FIELD_LABELS = {
   reward: 'N° de récompense', pool: 'Tirage au sort', repeatable: 'Répétable',
   faction: 'Faction', blocked: 'Cases bloquées', requires_allegiance: 'Allégeance requise', max_upgrades: 'Améliorations max.',
   gold_cost: 'Coût en or', need: 'N° de besoin', dialog: 'Dialogue', opens: 'Ouvre la conversation',
-  next: 'Mène à',
+  next: 'Mène à', to_check: 'À vérifier', order: 'Ordre', variant_of: 'Rappel de', quest_option: 'Option de la quête',
 };
 /** Fixed values as people read them. */
 const ENUM_LABELS = {
@@ -381,6 +381,7 @@ function renderNav(active) {
     item('#/', 'home', 'Vue d’ensemble', null, active === 'home'),
     item('#/atlas', 'compass', 'Atlas des cartes', null, active === 'atlas'),
     item('#/journal', 'journal', 'Journal', null, active === 'journal'),
+    item('#/check', 'check', 'À vérifier', toCheck().length, active === 'check'),
     S.me.role === 'admin' && item('#/contributors', 'users', 'Contributeurs', null, active === 'contributors'),
     GROUPS.map(([g, tables]) => [h('div', { class: 'group' }, g),
       tables.map((t) => item(`#/t/${t}`, TABLE_ICON[t] || 'link', tableLabel(t), live(t).length, active === t))]),
@@ -458,6 +459,7 @@ function route() {
     if (parts[0] === 'atlas') return atlas();
     if (parts[0] === 'new' && T(parts[1])) return recordView(parts[1], null, JSON.parse(params.get('prefill') || '{}'));
     if (parts[0] === 'journal') return journal(params);
+    if (parts[0] === 'check') return checkView();
     if (parts[0] === 'contributors' && S.me.role === 'admin') return contributorsView();
   } catch (e) {
     console.error(e);
@@ -751,7 +753,9 @@ function recordView(table, key, prefill = {}, params = new URLSearchParams()) {
 
   const crumb = h('div', { class: 'crumb' }, icon('back', 14), h('a', { href: `#/t/${table}` }, tableLabel(table)),
     original?.map && table !== 'maps' && [' · ', h('a', { href: mapHref(original.map, [[original.x, original.y]]) }, refLabel('maps', original.map))]);
-  fill($main, crumb, actions, !isNew && original.description && h('div', { class: 'desc' }, original.description), errBox,
+  const checkBanner = !isNew && original.to_check && h('div', { class: 'banner warn' }, h('b', {}, 'À vérifier : '), original.to_check, ' ',
+    canWrite && btn('C’est vérifié', { small: true, icon: 'check', onclick: () => markChecked(table, original) }));
+  fill($main, crumb, actions, !isNew && original.description && h('div', { class: 'desc' }, original.description), checkBanner, errBox,
     !isNew && summaryCards(table, original),
     !isNew && overview(table, original, params),
     h('div', { class: 'cols section' },
@@ -1009,26 +1013,104 @@ function overview(table, row, params) {
 }
 const parseCells = (s) => (s ? s.split(';').map((c) => c.split(',').map(Number)).filter((c) => c.length === 2 && c.every(Number.isFinite)) : []);
 
+// ── À vérifier ──
+/** Content rows a tool deduced, waiting for a person to check them. */
+const toCheck = () => Object.entries(S.schema.tables).filter(([, t]) => t.content)
+  .flatMap(([table]) => live(table).filter((r) => r.to_check).map((row) => ({ table, row })));
+async function markChecked(table, row) {
+  await write([{ table, key: Object.fromEntries(T(table).key.map((k) => [k, row[k]])), set: { to_check: null } }]);
+  await sync();
+  toast('Marqué comme vérifié');
+  route();
+}
+/** A chip saying why to check a row, with the button that clears it. */
+function checkChip(table, row) {
+  if (!row.to_check) return null;
+  return h('span', { class: 'chip warn', title: row.to_check }, 'à vérifier',
+    h('button', { class: 'linkbtn', title: 'C’est vérifié', onclick: (e) => { e.preventDefault(); e.stopPropagation(); markChecked(table, row); } }, icon('check', 11)));
+}
+/** Where a row to check is best seen: the quest or NPC page it belongs to, else the row itself. */
+function checkHref(table, row) {
+  if (row.quest && get('quests', [row.quest]) && table.startsWith('quest_')) return linkTo('quests', get('quests', [row.quest]));
+  if (table === 'dialogs' && row.quest && get('quests', [row.quest])) return linkTo('quests', get('quests', [row.quest]));
+  return linkTo(table, row);
+}
+function checkView() {
+  renderNav('check');
+  const all = toCheck();
+  const byTable = new Map();
+  for (const x of all) (byTable.get(x.table) || byTable.set(x.table, []).get(x.table)).push(x.row);
+  fill($main,
+    h('div', { class: 'head' }, h('h1', {}, 'À vérifier'), h('span', { class: 'sub' }, `${all.length} ligne${all.length > 1 ? 's' : ''}`)),
+    h('p', { class: 'muted' }, 'Des valeurs déduites par un outil plutôt que vues ou saisies par quelqu’un. Ouvre la ligne, corrige-la si besoin, puis marque-la comme vérifiée.'),
+    !all.length && h('div', { class: 'banner' }, 'Rien à vérifier.'),
+    [...byTable].map(([table, rows]) => h('div', { class: 'card section' },
+      h('div', { class: 'card-head' }, icon(TABLE_ICON[table] || 'link', 14), h('h3', {}, tableLabel(table)), h('span', { class: 'chip' }, rows.length)),
+      h('div', { class: 'scroll' }, h('table', {}, h('tbody', {}, rows.map((r) => h('tr', {},
+        h('td', {}, h('a', { href: checkHref(table, r) }, table === 'dialogs' ? `${refLabel('npcs', r.npc)} : « ${r.text.slice(0, 70)}${r.text.length > 70 ? '…' : ''} »` : title(table, r))),
+        h('td', { class: 'muted' }, r.to_check),
+        h('td', {}, btn('C’est vérifié', { small: true, icon: 'check', onclick: () => markChecked(table, r) }))))))))));
+}
+
 // ── Dialogues ──
-/** An NPC's dialogues: those opening a conversation first, each answer pointing to the dialogue it leads to. */
+const byOrder = (a, b) => (a.step ?? -1) - (b.step ?? -1) || (a.order ?? 999) - (b.order ?? 999) || a.dialog.localeCompare(b.dialog);
+/**
+ * One dialogue as the player meets it: its text, its reminders (said instead until the step is done), and each
+ * answer with the dialogue it leads to, shown in place when that one has no place of its own.
+ */
+function dialogBlock(d, { showNpc = false, showQuest = false, seen = new Set(), leadIn = false } = {}) {
+  seen.add(`${d.npc}|${d.dialog}`);
+  // What comes just before, when it has no place of its own: the opening line whose answer leads here.
+  const before = leadIn ? live('dialog_options').filter((o) => o.npc === d.npc && o.next === d.dialog)
+    .map((o) => ({ o, from: get('dialogs', [o.npc, o.dialog]) })).filter(({ from }) => from && from.quest == null && from.variant_of == null) : [];
+  const mine = live('dialogs').filter((x) => x.npc === d.npc);
+  const reminders = mine.filter((x) => x.variant_of === d.dialog);
+  const answers = live('dialog_options').filter((o) => o.npc === d.npc && o.dialog === d.dialog).sort((a, b) => a.option - b.option);
+  const head = h('div', { class: 'qhead' },
+    showNpc && h('a', { class: 'chip npc', href: linkTo('npcs', get('npcs', [d.npc]) || { id: d.npc }) }, refLabel('npcs', d.npc)),
+    d.opens && h('span', { class: 'chip' }, 'Début de conversation'),
+    showQuest && d.quest && h('a', { class: 'chip', href: linkTo('quests', get('quests', [d.quest]) || { id: d.quest }) },
+      `${refLabel('quests', d.quest)}${d.step != null ? ` · étape ${d.step}` : ' · propose la quête'}`),
+    checkChip('dialogs', d),
+    h('a', { class: 'muted', href: linkTo('dialogs', d), title: 'Modifier' }, icon('edit', 12)));
+  return h('div', { class: 'card dialog', id: `dlg-${d.npc}-${d.dialog}` }, head,
+    before.map(({ o, from }) => h('div', { class: 'leadin' }, h('p', { class: 'dtext muted' }, from.text),
+      h('div', { class: 'dopt' }, '» ', h('b', {}, o.label)))),
+    h('p', { class: 'dtext' }, d.text),
+    reminders.map((r) => {
+      seen.add(`${r.npc}|${r.dialog}`);
+      return h('div', { class: 'reminder' }, h('div', { class: 'muted' }, 'Ensuite, tant que ce n’est pas fait : ', checkChip('dialogs', r),
+        h('a', { class: 'muted', href: linkTo('dialogs', r), title: 'Modifier' }, ' ', icon('edit', 11))), h('p', { class: 'dtext' }, r.text));
+    }),
+    answers.map((o) => {
+      const next = o.next && get('dialogs', [d.npc, o.next]);
+      const inline = next && next.quest == null && next.variant_of == null && !seen.has(`${next.npc}|${next.dialog}`) && seen.size < 40;
+      return h('div', { class: 'dopt' }, '» ', o.label,
+        o.quest_option != null && h('span', { class: 'chip hi' }, 'choix de la quête'),
+        next && !inline && h('a', { class: 'muted', href: '#', onclick: (e) => { e.preventDefault(); document.getElementById(`dlg-${next.npc}-${next.dialog}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, ' → suite'),
+        inline && dialogBlock(next, { seen }));
+    }));
+}
+/** Dialogues that are reached from an answer of another: shown under it rather than on their own. */
+function followUps(npc) {
+  return new Set(live('dialog_options').filter((o) => o.npc === npc && o.next).map((o) => o.next));
+}
+/** An NPC's dialogues: quest by quest in the order they are said, then the others. */
 function dialogTree(npc) {
   const all = live('dialogs').filter((d) => d.npc === npc.id);
   if (!all.length) return null;
-  const options = live('dialog_options').filter((o) => o.npc === npc.id);
-  const order = [...all].sort((a, b) => (b.opens ? 1 : 0) - (a.opens ? 1 : 0) || (a.quest || '').localeCompare(b.quest || '') || (a.step ?? -1) - (b.step ?? -1));
-  const anchor = (d) => `dlg-${d.dialog}`;
+  const after = followUps(npc.id);
+  const seen = new Set();
+  const top = all.filter((d) => d.variant_of == null && (d.quest != null || !after.has(d.dialog)));
+  const quests = [...new Set(top.filter((d) => d.quest).map((d) => d.quest))];
+  const others = top.filter((d) => d.quest == null).sort((a, b) => (b.opens ? 1 : 0) - (a.opens ? 1 : 0));
   return h('div', { class: 'section' },
     h('div', { class: 'section-head' }, h('h3', {}, `Dialogues (${all.length})`),
       btn('Ajouter', { icon: 'plus', small: true, href: `#/new/dialogs?prefill=${encodeURIComponent(JSON.stringify({ npc: npc.id }))}` })),
-    h('div', { class: 'dialogs' }, order.map((d) => h('div', { class: 'card dialog', id: anchor(d) },
-      h('div', { class: 'qhead' },
-        d.opens && h('span', { class: 'chip' }, 'Début de conversation'),
-        d.quest && h('a', { class: 'chip', href: linkTo('quests', get('quests', [d.quest]) || { id: d.quest }) },
-          `${refLabel('quests', d.quest)}${d.step != null ? ` · termine l’étape ${d.step}` : ' · propose la quête'}`),
-        h('a', { class: 'muted', href: linkTo('dialogs', d), title: 'Modifier' }, icon('edit', 12))),
-      h('p', { class: 'dtext' }, d.text),
-      options.filter((o) => o.dialog === d.dialog).sort((a, b) => a.option - b.option).map((o) => h('div', { class: 'dopt' }, '» ', o.label,
-        o.next && h('a', { class: 'muted', href: '#', onclick: (e) => { e.preventDefault(); document.getElementById(`dlg-${o.next}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, ' → suite')))))));
+    quests.map((q) => h('div', { class: 'dialogs' }, h('h4', {}, h('a', { href: linkTo('quests', get('quests', [q]) || { id: q }) }, refLabel('quests', q))),
+      top.filter((d) => d.quest === q).sort(byOrder).map((d) => [
+        h('div', { class: 'muted small' }, d.step == null ? 'Propose la quête' : `Pendant l’étape ${d.step}`), dialogBlock(d, { seen })]))),
+    others.length > 0 && h('div', { class: 'dialogs' }, quests.length > 0 && h('h4', {}, 'Hors quête'), others.map((d) => dialogBlock(d, { seen }))));
 }
 
 // ── Carte ──
@@ -1284,7 +1366,7 @@ function questWalkthrough(q) {
   const nextReward = rewards.reduce((m, r) => Math.max(m, r.reward + 1), 0);
 
   const choiceBlock = (c) => h('div', { class: 'qchoice' },
-    h('div', {}, h('span', { class: 'chip' }, enumLabel(c.kind)), ' ', h('a', { href: linkTo('quest_choices', c) }, c.question || 'Choix')),
+    h('div', {}, h('span', { class: 'chip' }, enumLabel(c.kind)), ' ', h('a', { href: linkTo('quest_choices', c) }, c.question || 'Choix'), ' ', checkChip('quest_choices', c)),
     h('ul', {}, options.filter((o) => o.choice === c.choice).map((o) => {
       const own = rewards.filter((r) => r.choice === c.choice && r.option === o.option);
       const path = steps.filter((s) => s.choice === c.choice && s.option === o.option);
@@ -1296,6 +1378,14 @@ function questWalkthrough(q) {
     })),
     add('Option', 'quest_options', { quest: q.id, choice: c.choice, option: options.filter((o) => o.choice === c.choice).length }));
 
+  const qDialogs = live('dialogs').filter((d) => d.quest === q.id && d.variant_of == null);
+  const said = (step) => {
+    const list = qDialogs.filter((d) => (d.step ?? null) === step).sort(byOrder);
+    if (!list.length) return null;
+    const unsure = list.filter((d) => d.to_check || live('dialogs').some((r) => r.npc === d.npc && r.variant_of === d.dialog && r.to_check)).length;
+    return h('details', { class: 'qdialogs' }, h('summary', {}, `Dialogues (${list.length})`, unsure > 0 && h('span', { class: 'chip warn' }, `${unsure} à vérifier`)),
+      list.map((d) => dialogBlock(d, { showNpc: true, leadIn: true })));
+  };
   const stepBlock = (s) => {
     const n = needs.filter((x) => x.step === s.step);
     const npcsHere = [s.npc, ...extraNpcs.filter((x) => x.step === s.step).map((x) => x.npc)].filter(Boolean);
@@ -1306,7 +1396,8 @@ function questWalkthrough(q) {
       n.length > 0 && h('div', {}, 'Demande : ', n.map((x) => h('span', { class: 'chip' },
         ['item', 'mob'].includes(x.kind) ? [`${x.quantity ?? '?'} × `, display('quest_step_needs', 'target', x.target, x)] : `${x.quantity ?? '?'} ${enumLabel(x.kind)}`,
         x.class && ` (${x.class})`, x.option != null && ` (si « ${options.find((o) => o.choice === x.choice && o.option === x.option)?.label || '?'} »)`,
-        h('a', { class: 'muted', href: linkTo('quest_step_needs', x), title: 'Modifier' }, ' ', icon('edit', 11))))),
+        h('a', { class: 'muted', href: linkTo('quest_step_needs', x), title: 'Modifier' }, ' ', icon('edit', 11)), ' ', checkChip('quest_step_needs', x)))),
+      said(s.step),
       rewards.filter((r) => plain(r) && r.step === s.step).length > 0 && h('div', {}, 'Terminée, donne : ', rewardList(rewards.filter((r) => plain(r) && r.step === s.step))),
       choices.filter((c) => c.step === s.step).map(choiceBlock),
       add('Besoin', 'quest_step_needs', { quest: q.id, step: s.step, need: n.reduce((m, x) => Math.max(m, x.need + 1), 0), kind: 'item' }));
@@ -1328,8 +1419,8 @@ function questWalkthrough(q) {
           ? [p.kind === 'excludes' ? 'Ferme la quête ' : 'Demande d’avoir fini ', qlink(p.required)]
           : [p.kind === 'excludes' ? 'Fermée par ' : 'Ouvre ', qlink(p.quest)],
         p.reason && h('span', { class: 'muted' }, ` (${p.reason})`)))),
-      (startRewards.length > 0 || startChoices.length > 0) && h('div', { class: 'qend' }, h('h4', {}, 'En acceptant la quête'),
-        startRewards.length > 0 && h('div', {}, 'Donne : ', rewardList(startRewards)), startChoices.map(choiceBlock)),
+      (startRewards.length > 0 || startChoices.length > 0 || said(null)) && h('div', { class: 'qend' }, h('h4', {}, 'En acceptant la quête'),
+        said(null), startRewards.length > 0 && h('div', {}, 'Donne : ', rewardList(startRewards)), startChoices.map(choiceBlock)),
       steps.length ? h('ol', { class: 'qsteps' }, steps.map(stepBlock)) : h('div', { class: 'muted' }, 'Aucune étape relevée.'),
       !rewards.length && h('div', { class: 'muted qend' }, 'Aucune récompense relevée.')));
 }

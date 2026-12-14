@@ -4,7 +4,7 @@ import { authenticate, rateLimit, type Env } from './auth';
 import { applyOps } from './write';
 import { contributors, dump, history, sync, table } from './read';
 import { createContributor, listContributors, revokeContributor, rotateToken, undo } from './admin';
-import { copyImages, imageStatus, serveImage } from './images';
+import { copyImages, imageStatus, putImage, serveImage } from './images';
 
 async function route(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
@@ -51,6 +51,11 @@ async function route(req: Request, env: Env, ctx?: ExecutionContext): Promise<Re
     if (path === '/v1/admin/images/status') return imageStatus(env, await readJson(req));
     const c = /^\/v1\/admin\/contributors\/(\d+)\/(token|revoke)$/.exec(path);
     if (c) return c[2] === 'token' ? rotateToken(env, c[1]) : revokeContributor(env, c[1], caller);
+  }
+
+  if (m === 'PUT' && path.startsWith('/v1/admin/images/')) {
+    await authenticate(req, env, 'admin');
+    return putImage(env, decodeURIComponent(path.slice('/v1/admin/images/'.length)), req);
   }
 
   throw new HttpError(404, 'Not found');

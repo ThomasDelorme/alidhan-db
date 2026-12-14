@@ -7,7 +7,7 @@ describe('migrations', () => {
   it.each(Object.keys(TABLES))('%s has the columns and key the schema describes', async (name) => {
     const t = TABLES[name];
     const { results } = await env.DB.prepare(`SELECT name, pk FROM pragma_table_info(?)`).bind(name).all<{ name: string; pk: number }>();
-    const expected = [...Object.keys(t.fields), ...(t.content ? ['event', 'edition', 'seen_at', 'source'] : []),
+    const expected = [...Object.keys(t.fields), ...(t.content ? ['event', 'edition', 'seen_at', 'to_check', 'source'] : []),
       'created_at', 'created_by', 'updated_at', 'contributor', 'seq', 'deleted'];
     expect(results.map((c) => c.name).sort()).toEqual(expected.sort());
     expect(results.filter((c) => c.pk).sort((a, b) => a.pk - b.pk).map((c) => c.name)).toEqual(t.key);

@@ -266,22 +266,32 @@ export const TABLES: Record<string, Table> = {
       quest: ref('quests'), required: ref('quests'), kind: { type: 'text', enum: ['requires', 'excludes'], required: true }, reason: text(),
     },
   },
-  // What an NPC says. Text keeps the game's {masculine|feminine} forms. `quest` and `step`: the dialogue that
-  // completes this step of the quest (no step: the one that offers it).
+  // What an NPC says. Text keeps the game's {masculine|feminine} forms. `quest` and `step`: said while this step
+  // is the current one, so it completes it (no step: the one that offers the quest); `order` within that place.
+  // A reminder (« Où sont mes 20 X ? ») names in `variant_of` the dialogue it repeats and takes its place.
   dialogs: {
     key: ['npc', 'dialog'], write: 'contributor', content: true,
     fields: {
       npc: ref('npcs'), dialog: slug(), text: long({ required: true }), opens: { type: 'bool' }, quest: ref('quests'), step: nat(),
+      order: nat(), variant_of: slug(),
     },
-    parents: [{ table: 'quest_steps', cols: { quest: 'quest', step: 'step' }, unlessEmpty: 'step' }],
+    parents: [
+      { table: 'quest_steps', cols: { quest: 'quest', step: 'step' }, unlessEmpty: 'step' },
+      { table: 'dialogs', cols: { npc: 'npc', variant_of: 'dialog' }, unlessEmpty: 'variant_of' },
+    ],
   },
-  // An answer the player can give; `next`: the NPC's dialogue it leads to.
+  // An answer the player can give; `next`: the NPC's dialogue it leads to. An answer that is a quest's choice
+  // names it (`quest`, `choice`, `quest_option`).
   dialog_options: {
     key: ['npc', 'dialog', 'option'], write: 'contributor', content: true,
-    fields: { npc: ref('npcs'), dialog: slug(), option: nat(), label: text({ required: true }), next: slug() },
+    fields: {
+      npc: ref('npcs'), dialog: slug(), option: nat(), label: text({ required: true }), next: slug(),
+      quest: ref('quests'), choice: nat(), quest_option: nat(),
+    },
     parents: [
       { table: 'dialogs', cols: { npc: 'npc', dialog: 'dialog' } },
       { table: 'dialogs', cols: { npc: 'npc', next: 'dialog' }, unlessEmpty: 'next' },
+      { table: 'quest_options', cols: { quest: 'quest', choice: 'choice', quest_option: 'option' }, unlessEmpty: 'quest_option' },
     ],
   },
 };
@@ -295,6 +305,8 @@ export const CONTENT: Record<string, Field> = {
   event: ref('events'),
   edition: ref('event_editions'),
   seen_at: { type: 'datetime' },
+  /** Why a person should check the row (a value deduced by a tool); cleared once checked. */
+  to_check: text(),
 };
 
 export const MAX_TEXT = 500;

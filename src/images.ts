@@ -88,6 +88,23 @@ export async function copyImages(env: Env, body: any): Promise<Response> {
   return json({ ok: true, ...out, used_bytes: used, quota_bytes: limit });
 }
 
+/** Stores one image sent as the raw body, as read from a player's browser by the image extension. Keeps an existing copy. */
+export async function putImage(env: Env, path: string, req: Request): Promise<Response> {
+  const bucket = env.IMAGES;
+  if (!bucket) throw new HttpError(503, 'Image storage is not set up');
+  if (!valid(path)) throw new HttpError(400, 'Not an image path like monsters/ent.png');
+  const type = (req.headers.get('content-type') ?? '').split(';')[0].trim();
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(type)) throw new HttpError(415, 'content-type must be an image type');
+  if (Number(req.headers.get('content-length') ?? 0) > MAX_BYTES) throw new HttpError(413, `larger than ${MAX_BYTES / MB} MB`);
+  const data = await req.arrayBuffer();
+  if (!data.byteLength || data.byteLength > MAX_BYTES) throw new HttpError(413, `empty or larger than ${MAX_BYTES / MB} MB`);
+  if (await bucket.head(path)) return json({ ok: true, present: true });
+  const { bytes } = await usage(bucket);
+  if (bytes + data.byteLength > quota(env)) throw new HttpError(507, `quota of ${quota(env) / MB} MB reached`);
+  await bucket.put(path, data, { httpMetadata: { contentType: type } });
+  return json({ ok: true, stored: true, used_bytes: bytes + data.byteLength });
+}
+
 /** Which of the given paths are already copied, and how much of the quota is used. */
 export async function imageStatus(env: Env, body: any): Promise<Response> {
   if (!env.IMAGES) return json({ ok: true, enabled: false, present: [] });

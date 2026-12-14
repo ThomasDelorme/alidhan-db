@@ -89,12 +89,10 @@ const hash = (s: string) => {
 const raw = all('dialogs').filter((r) => plain(r.dialog ?? ''));
 const idOf = new Map<string, string>();
 for (const r of raw) idOf.set(r.key, hash(`${r.npcKey}\u0001${plain(r.dialog).replace(/\d+/g, '#')}\u0001${(r.options ?? []).map((o: any) => o.message).join('\u0001')}`));
-const anchors = new Map<string, any>(all('links').filter((l) => l.type === 'anchor' && l.active && l.quest).map((l) => [l.dialogKey, l]));
 const dialogs: Record<string, any> = {};
 for (const r of raw.sort((a, b) => a.lastSeen - b.lastSeen)) {
   const key = `${r.npcKey}|${idOf.get(r.key)}`;
   const prev = dialogs[key];
-  const a = anchors.get(r.key) ?? prev?.anchor;
   const next = new Map<number, string>(prev ? Object.entries(prev.next).map(([k, v]) => [Number(k), v as string]) : []);
   (r.options ?? []).forEach((o: any, n: number) => {
     const to = r.next?.find((x: any) => x.optionId === o.id)?.to;
@@ -103,7 +101,6 @@ for (const r of raw.sort((a, b) => a.lastSeen - b.lastSeen)) {
   dialogs[key] = {
     npc: r.npcKey, id: idOf.get(r.key), text: plain(r.dialog), opens: (r.via ?? []).includes('Début de la conversation') || prev?.opens,
     options: (r.options ?? []).map((o: any) => o.message), next: Object.fromEntries(next),
-    anchor: a ? { quest: a.quest, after: a.after } : undefined,
   };
 }
 
@@ -114,6 +111,6 @@ for (const e of all('ext')) {
   for (const o of e.data.options) if (o.needs?.length) (classNeeds[e.id] ??= {})[o.label] = o.needs.map((n: any) => ({ item: n.item, qty: n.qty }));
 }
 
-const extras = { maps, mobs, npcs, items, skills, quests, respawn, exclusive, mapInfo, itemInfo, skillInfo, stockImages, teleports, dialogs, classNeeds };
+const extras = { maps, mobs, npcs, items, skills, quests, respawn, exclusive, mapInfo, itemInfo, skillInfo, stockImages, teleports, dialogs, dialogIds: Object.fromEntries(idOf), classNeeds };
 writeFileSync(out, JSON.stringify(extras, null, 1));
 console.log(Object.fromEntries(Object.entries(extras).map(([k, v]) => [k, Object.keys(v).length])));

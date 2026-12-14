@@ -57,6 +57,7 @@ Sur chaque ligne de contenu et de lien :
 | `seen_at` | Date du relevé dans le jeu (la version du jeu s'en déduit, voir « Mises à jour du jeu ») |
 | `event` | Événement ou saison (vide = permanent) |
 | `edition` | Édition précise de l'événement (vide = toutes les éditions) |
+| `to_check` | Pourquoi quelqu'un doit vérifier la ligne : une valeur déduite par un outil plutôt que vue (« Place dans la quête déduite par l'outil »). Vide une fois vérifiée ; un import ne la remet pas |
 | `created_at`, `updated_at` | Dates |
 | `deleted` | Suppression douce : la ligne reste, marquée supprimée |
 
@@ -91,11 +92,15 @@ Petites listes gérées par les admins, pour que les trois outils emploient les 
 | `items` | slug du nom | voir ci-dessous |
 | `skills` | slug du nom (`boule-de-feu-2`) | nom, rang (I, II…), classe, type, description, coût en PA, coût en mana, recharge, portée, niveau minimum, nombre d'améliorations maximum, image |
 | `quests` | id du jeu | nom, description, niveau minimum, répétable, faction (quête réservée à ses membres) ; les gains sont dans `quest_rewards` |
-| `dialogs` | PNJ + id du dialogue | texte ; ouvre la conversation (oui/non) ; quête et étape qu'il termine (sans étape : le dialogue qui propose la quête) |
+| `dialogs` | PNJ + id du dialogue | texte ; ouvre la conversation (oui/non) ; quête et étape pendant laquelle il est dit, donc qu'il termine (sans étape : le dialogue qui propose la quête) ; ordre à cette place ; dialogue dont il est le rappel |
 | `recipes` | id du jeu | objet obtenu, quantité, métier, grade, niveau, coût en PA, durée |
 
 Les cases bloquées (`blocked`) sont un masque de bits en base64 : un bit par case, la case (x, y) étant le
 bit n° y × largeur + x, rangé dans l'octet n° bit ÷ 8, bit de poids faible d'abord.
+
+Un dialogue se lit à sa place : quête, étape, puis `order`. Un rappel (« Où sont mes 20 X ? », dit tant que
+l'étape n'est pas faite) porte `variant_of`, le dialogue qu'il répète, et prend sa place. Un dialogue atteint
+seulement par une réponse n'a pas de place à lui : il suit la réponse (`dialog_options.next`).
 
 Les dialogues gardent les accords du jeu tels quels : `{prêt|prête}`, `{e}`. Un dialogue vu plusieurs fois
 avec d'autres nombres (compteurs d'événement) reste un seul dialogue.
@@ -141,7 +146,7 @@ Une ligne par lien : ajouter un lien n'écrase jamais celui d'un autre.
 | `shop_items` | PNJ + objet | ce que vend un marchand, et son prix ; version de l'objet s'il en a plusieurs |
 | `teleports` | PNJ + carte d'arrivée | où envoie un téléporteur ; niveaux min et max ; coût en PM, PA et or (ex. 30 PM pour le Transporteur d'Alidhan) |
 | `item_variants` | objet + version | faction, image, description de cette version |
-| `dialog_options` | dialogue + n° de réponse | ce que le joueur peut répondre ; dialogue du même PNJ auquel la réponse mène |
+| `dialog_options` | dialogue + n° de réponse | ce que le joueur peut répondre ; dialogue du même PNJ auquel la réponse mène ; option de quête qu'elle choisit |
 | `trainers` | PNJ + compétence | ce qu'enseigne un maître ; prix, niveau minimum |
 | `recipe_ingredients` | recette + objet | quantité |
 | `recipe_teachers` | recette + PNJ | prix pour l'apprendre |
