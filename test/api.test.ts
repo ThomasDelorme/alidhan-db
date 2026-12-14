@@ -144,13 +144,37 @@ describe('writing', () => {
       { table: 'quests', key: { id: '12' }, set: { name: 'Pénurie de fer' } },
       { table: 'quest_steps', key: { quest: '12', step: 0 }, set: { text: 'Apporter du fer' } },
     ]);
-    const need = (kind: string, target: string) => ({ table: 'quest_step_needs', key: { quest: '12', step: 0, kind, target }, set: { quantity: 5 } });
+    const need = (kind: string, target: string) => ({ table: 'quest_step_needs', key: { quest: '12', step: 0, need: 0 }, set: { kind, target, quantity: 5 } });
     expect((await write(alice.token, [need('gold', '')])).status).toBe(200);
     expect((await write(alice.token, [need('gold', 'fer')])).body.error).toMatch(/Must be empty/);
     expect((await write(alice.token, [need('item', '')])).body.error).toMatch(/Required when kind is item/);
     expect((await write(alice.token, [need('item', 'minerai-de-fer')])).body.error).toMatch(/Unknown row in items/);
     const reward = await write(alice.token, [{ table: 'quest_rewards', key: { quest: '12', reward: 0 }, set: { kind: 'class', target: 'Moine' } }]);
     expect(reward.status).toBe(200);
+  });
+
+  it('models needs by class, item versions by faction and dialogues', async () => {
+    const r = await write(alice.token, [
+      { table: 'factions', key: { id: 'cartel-de-brumebois' }, set: { name: 'Cartel de Brumebois' } },
+      { table: 'items', key: { id: 'bandeau' }, set: { name: 'Bandeau', requires_allegiance: false } },
+      { table: 'item_variants', key: { item: 'bandeau', variant: 'vert' }, set: { faction: 'cartel-de-brumebois', image: 'gear/head/common/bandeau_vert.png' } },
+      { table: 'npcs', key: { id: 'merchant:7' }, set: { name: 'Arliso' } },
+      { table: 'shop_items', key: { npc: 'merchant:7', item: 'bandeau' }, set: { price: 10, variant: 'vert' } },
+      { table: 'quests', key: { id: '40' }, set: { name: 'Le Noël d’une nouvelle ère', faction: 'cartel-de-brumebois' } },
+      { table: 'quest_steps', key: { quest: '40', step: 0 }, set: { text: 'Rapporter les décorations' } },
+      { table: 'quest_step_needs', key: { quest: '40', step: 0, need: 0 }, set: { kind: 'item', target: 'bandeau', quantity: 15, class: 'Moine' } },
+      { table: 'quest_rewards', key: { quest: '40', reward: 0 }, set: { kind: 'item', target: 'bandeau', step: 0, faction: 'cartel-de-brumebois' } },
+      { table: 'dialogs', key: { npc: 'merchant:7', dialog: 'a1' }, set: { text: 'Bonjour {aventurier|aventurière} !', opens: true, quest: '40' } },
+      { table: 'dialogs', key: { npc: 'merchant:7', dialog: 'b2' }, set: { text: 'Merci !', quest: '40', step: 0 } },
+      { table: 'dialog_options', key: { npc: 'merchant:7', dialog: 'a1', option: 0 }, set: { label: 'Voilà', next: 'b2' } },
+    ]);
+    expect(r.status).toBe(200);
+    const bad = await write(alice.token, [{ table: 'shop_items', key: { npc: 'merchant:7', item: 'bandeau' }, set: { variant: 'rouge' } }]);
+    expect(bad.body.error).toMatch(/item_variants/);
+    const dangling = await write(alice.token, [{ table: 'dialog_options', key: { npc: 'merchant:7', dialog: 'a1', option: 1 }, set: { label: 'Non', next: 'zz' } }]);
+    expect(dangling.status).toBe(400);
+    const blocked = await write(alice.token, [{ table: 'maps', key: { id: '900' }, set: { name: 'Test', blocked: 'not base64!' } }]);
+    expect(blocked.body.error).toMatch(/Does not match/);
   });
 
   it('models choices, rewards by option and random rewards', async () => {

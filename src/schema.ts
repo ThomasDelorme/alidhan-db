@@ -38,11 +38,12 @@ export interface Table {
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const GAME_ID = /^[A-Za-z0-9_-]+$/;
 const NPC_ID = /^[A-Za-z]+:[0-9]+$/;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 const slug = (extra: Partial<Field> = {}): Field => ({ type: 'text', pattern: SLUG, ...extra });
 const gameId = (extra: Partial<Field> = {}): Field => ({ type: 'text', pattern: GAME_ID, ...extra });
 const text = (extra: Partial<Field> = {}): Field => ({ type: 'text', ...extra });
-const long = (): Field => ({ type: 'longtext' });
+const long = (extra: Partial<Field> = {}): Field => ({ type: 'longtext', ...extra });
 const int = (extra: Partial<Field> = {}): Field => ({ type: 'int', ...extra });
 const nat = (extra: Partial<Field> = {}): Field => ({ type: 'int', min: 0, ...extra });
 const ref = (table: string, extra: Partial<Field> = {}): Field => ({ type: 'text', ref: table, ...extra });
@@ -80,11 +81,17 @@ export const TABLES: Record<string, Table> = {
     key: ['id'], write: 'contributor', content: true,
     fields: { id: slug(), name: text({ required: true }) },
   },
+  factions: {
+    key: ['id'], write: 'contributor', content: true,
+    fields: { id: slug(), name: text({ required: true }), description: long(), image: text() },
+  },
+  // `blocked`: one bit per cell (cell y × width + x, bit i of byte i >> 3, low bit first), in base64.
+  // `faction`: the territory the map belongs to.
   maps: {
     key: ['id'], write: 'contributor', content: true,
     fields: {
-      id: gameId(), name: text({ required: true }), zone: ref('zones'), width: nat(), height: nat(),
-      image: text(), reduced_xp: { type: 'bool' },
+      id: gameId(), name: text({ required: true }), description: long(), zone: ref('zones'), faction: ref('factions'),
+      width: nat(), height: nat(), image: text(), reduced_xp: { type: 'bool' }, blocked: long({ pattern: BASE64 }),
     },
   },
   map_variants: {
@@ -110,19 +117,28 @@ export const TABLES: Record<string, Table> = {
     fields: {
       id: slug(), name: text({ required: true }), description: long(), image: text(), category: list('item_categories'),
       slot: list('slots'), weapon_type: list('weapon_types'), class: list('classes'), level: nat(), rarity: list('rarities'),
-      weight: nat(), sell_price: nat(), effect: text(),
+      weight: nat(), sell_price: nat(), effect: text(), requires_allegiance: { type: 'bool' },
     },
+  },
+  // A version of the item under the same name: its fields replace the item's, the rest is shared.
+  item_variants: {
+    key: ['item', 'variant'], write: 'contributor', content: true,
+    fields: { item: ref('items'), variant: slug(), faction: ref('factions'), image: text(), description: long() },
   },
   skills: {
     key: ['id'], write: 'contributor', content: true,
     fields: {
       id: slug(), name: text({ required: true }), rank: nat(), class: list('classes'), type: list('skill_types'),
-      description: long(), ap_cost: nat(), mana_cost: nat(), cooldown: nat(), range: nat(), min_level: nat(), image: text(),
+      description: long(), ap_cost: nat(), mana_cost: nat(), cooldown: nat(), range: nat(), min_level: nat(),
+      max_upgrades: nat(), image: text(),
     },
   },
   quests: {
     key: ['id'], write: 'contributor', content: true,
-    fields: { id: gameId(), name: text({ required: true }), description: long(), min_level: nat(), repeatable: { type: 'bool' } },
+    fields: {
+      id: gameId(), name: text({ required: true }), description: long(), min_level: nat(), repeatable: { type: 'bool' },
+      faction: ref('factions'),
+    },
   },
   recipes: {
     key: ['id'], write: 'contributor', content: true,
@@ -160,11 +176,14 @@ export const TABLES: Record<string, Table> = {
   },
   shop_items: {
     key: ['npc', 'item'], write: 'contributor', content: true,
-    fields: { npc: ref('npcs'), item: ref('items'), price: nat() },
+    fields: { npc: ref('npcs'), item: ref('items'), price: nat(), variant: text() },
+    parents: [{ table: 'item_variants', cols: { item: 'item', variant: 'variant' }, unlessEmpty: 'variant' }],
   },
   teleports: {
     key: ['npc', 'to_map'], write: 'contributor', content: true,
-    fields: { npc: ref('npcs'), to_map: ref('maps'), min_level: nat(), max_level: nat(), mp_cost: nat() },
+    fields: {
+      npc: ref('npcs'), to_map: ref('maps'), min_level: nat(), max_level: nat(), mp_cost: nat(), ap_cost: nat(), gold_cost: nat(),
+    },
   },
   trainers: {
     key: ['npc', 'skill'], write: 'contributor', content: true,
@@ -193,14 +212,19 @@ export const TABLES: Record<string, Table> = {
     fields: { quest: ref('quests'), step: nat(), npc: ref('npcs') },
     parents: [{ table: 'quest_steps', cols: { quest: 'quest', step: 'step' } }],
   },
+  // A need may apply to one class only, or to one option of a choice.
   quest_step_needs: {
-    key: ['quest', 'step', 'kind', 'target'], write: 'contributor', content: true,
+    key: ['quest', 'step', 'need'], write: 'contributor', content: true,
     fields: {
-      quest: ref('quests'), step: nat(), kind: { type: 'text', enum: ['item', 'mob', ...RESOURCES] },
+      quest: ref('quests'), step: nat(), need: nat(), class: list('classes'), choice: nat(), option: nat(),
+      kind: { type: 'text', enum: ['item', 'mob', ...RESOURCES], required: true },
       target: { type: 'text', refBy: { field: 'kind', tables: { item: 'items', mob: 'mobs' } } },
       quantity: nat(),
     },
-    parents: [{ table: 'quest_steps', cols: { quest: 'quest', step: 'step' } }],
+    parents: [
+      { table: 'quest_steps', cols: { quest: 'quest', step: 'step' } },
+      { table: 'quest_options', cols: { quest: 'quest', choice: 'choice', option: 'option' }, unlessEmpty: 'option' },
+    ],
   },
   // Asked to complete `step` (empty: when accepting the quest). path: the option changes what follows; quiz: one
   // right answer, the others ask again; pick: a reward to choose.
@@ -219,12 +243,14 @@ export const TABLES: Record<string, Table> = {
     },
     parents: [{ table: 'quest_choices', cols: { quest: 'quest', choice: 'choice' } }],
   },
-  // A reward comes when its step is completed (empty: when accepting the quest), may depend on an option or a
-  // class, and rewards sharing a pool are alternatives drawn at random.
+  // A reward comes when its step is completed (empty: when accepting the quest), may depend on an option, a class
+  // or a faction, and rewards sharing a pool are alternatives drawn at random. An item with versions gives the one
+  // of the player's faction.
   quest_rewards: {
     key: ['quest', 'reward'], write: 'contributor', content: true,
     fields: {
-      quest: ref('quests'), reward: nat(), step: nat(), choice: nat(), option: nat(), class: list('classes'), pool: nat(),
+      quest: ref('quests'), reward: nat(), step: nat(), choice: nat(), option: nat(), class: list('classes'),
+      faction: ref('factions'), pool: nat(),
       kind: { type: 'text', enum: [...RESOURCES, 'item', 'skill', 'class', 'map'], required: true },
       target: { type: 'text', refBy: { field: 'kind', tables: { item: 'items', skill: 'skills', class: 'list:classes', map: 'maps' } } },
       quantity: int(),
@@ -239,6 +265,24 @@ export const TABLES: Record<string, Table> = {
     fields: {
       quest: ref('quests'), required: ref('quests'), kind: { type: 'text', enum: ['requires', 'excludes'], required: true }, reason: text(),
     },
+  },
+  // What an NPC says. Text keeps the game's {masculine|feminine} forms. `quest` and `step`: the dialogue that
+  // completes this step of the quest (no step: the one that offers it).
+  dialogs: {
+    key: ['npc', 'dialog'], write: 'contributor', content: true,
+    fields: {
+      npc: ref('npcs'), dialog: slug(), text: long({ required: true }), opens: { type: 'bool' }, quest: ref('quests'), step: nat(),
+    },
+    parents: [{ table: 'quest_steps', cols: { quest: 'quest', step: 'step' }, unlessEmpty: 'step' }],
+  },
+  // An answer the player can give; `next`: the NPC's dialogue it leads to.
+  dialog_options: {
+    key: ['npc', 'dialog', 'option'], write: 'contributor', content: true,
+    fields: { npc: ref('npcs'), dialog: slug(), option: nat(), label: text({ required: true }), next: slug() },
+    parents: [
+      { table: 'dialogs', cols: { npc: 'npc', dialog: 'dialog' } },
+      { table: 'dialogs', cols: { npc: 'npc', next: 'dialog' }, unlessEmpty: 'next' },
+    ],
   },
 };
 

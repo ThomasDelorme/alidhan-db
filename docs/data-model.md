@@ -83,14 +83,22 @@ Petites listes gérées par les admins, pour que les trois outils emploient les 
 | Table | Clé | Champs principaux |
 |---|---|---|
 | `zones` | slug | nom (« Corridor de Far », « Gonk »…) |
-| `maps` | id du jeu | nom, zone, largeur, hauteur, image, zone d'XP réduite (oui/non) |
+| `factions` | premier mot du nom (`cartel`, `royalistes`, `exiles`, `brigands`, `ermites`) | nom, description, image |
+| `maps` | id du jeu | nom, description (celle qu'affiche une sortie qui y mène), zone, faction du territoire, largeur, hauteur, image, zone d'XP réduite (oui/non), cases bloquées |
 | `map_variants` | carte + variante (`hiver`, `automne`…) | image, déclencheur : événement, quête, ou inconnu |
 | `mobs` | slug nom + variante | nom, variante, description, niveau, PV, dégâts, danger, or lâché, temps de réapparition, image |
 | `npcs` | type + id du jeu (`questNpc:53`) | nom, description, carte, x, y, `map_icon`, `portrait` |
 | `items` | slug du nom | voir ci-dessous |
-| `skills` | slug du nom (`boule-de-feu-2`) | nom, rang (I, II…), classe, type, description, coût en PA, coût en mana, recharge, portée, niveau minimum, image |
-| `quests` | id du jeu | nom, description, niveau minimum, répétable (les gains sont dans `quest_rewards`) |
+| `skills` | slug du nom (`boule-de-feu-2`) | nom, rang (I, II…), classe, type, description, coût en PA, coût en mana, recharge, portée, niveau minimum, nombre d'améliorations maximum, image |
+| `quests` | id du jeu | nom, description, niveau minimum, répétable, faction (quête réservée à ses membres) ; les gains sont dans `quest_rewards` |
+| `dialogs` | PNJ + id du dialogue | texte ; ouvre la conversation (oui/non) ; quête et étape qu'il termine (sans étape : le dialogue qui propose la quête) |
 | `recipes` | id du jeu | objet obtenu, quantité, métier, grade, niveau, coût en PA, durée |
+
+Les cases bloquées (`blocked`) sont un masque de bits en base64 : un bit par case, la case (x, y) étant le
+bit n° y × largeur + x, rangé dans l'octet n° bit ÷ 8, bit de poids faible d'abord.
+
+Les dialogues gardent les accords du jeu tels quels : `{prêt|prête}`, `{e}`. Un dialogue vu plusieurs fois
+avec d'autres nombres (compteurs d'événement) reste un seul dialogue.
 
 Les PNJ ont un id par type dans le jeu : `questNpc:53` et `merchant:53` sont deux PNJ différents.
 La clé garde donc le type. Si un même personnage a deux ids (marchand et donneur de quête), on les relie
@@ -110,6 +118,12 @@ plutôt que de les fusionner (voir questions ouvertes).
 | `weight` | poids |
 | `sell_price` | prix de revente à un marchand |
 | `effect` | pour un consommable : texte (« Rend 160 points de vie ») |
+| `requires_allegiance` | il faut avoir rejoint une faction pour le porter |
+
+Un même objet peut exister en plusieurs versions sous le même nom : le Bandeau est bleu, vert ou rouge selon la
+faction (« Marque d'appartenance au Cartel de Brumebois »). Chaque version est une ligne de `item_variants`
+(objet + version, ex. `bandeau` + `vert`) avec sa faction, son image et sa description ; le reste (stats, poids,
+prix) est celui de l'objet. Un marchand qui vend une version précise l'indique dans `shop_items.variant`.
 
 Les bonus vont dans `item_stats` : une ligne par objet et par stat, seulement quand le bonus n'est pas nul.
 
@@ -124,18 +138,20 @@ Une ligne par lien : ajouter un lien n'écrase jamais celui d'un autre.
 | `drops` | monstre + objet | ce monstre peut lâcher cet objet ; `tier` facultatif (commun / rare / très rare) |
 | `warps` | carte + x + y (+ variante de carte) | carte et case où mène cette sortie ; niveau minimum |
 | `npc_roles` | PNJ + rôle | rôle pris dans `roles` |
-| `shop_items` | PNJ + objet | ce que vend un marchand, et son prix |
-| `teleports` | PNJ + carte d'arrivée | où envoie un téléporteur ; niveaux min et max ; coût en PM (ex. 30 PM pour le Transporteur d'Alidhan) |
+| `shop_items` | PNJ + objet | ce que vend un marchand, et son prix ; version de l'objet s'il en a plusieurs |
+| `teleports` | PNJ + carte d'arrivée | où envoie un téléporteur ; niveaux min et max ; coût en PM, PA et or (ex. 30 PM pour le Transporteur d'Alidhan) |
+| `item_variants` | objet + version | faction, image, description de cette version |
+| `dialog_options` | dialogue + n° de réponse | ce que le joueur peut répondre ; dialogue du même PNJ auquel la réponse mène |
 | `trainers` | PNJ + compétence | ce qu'enseigne un maître ; prix, niveau minimum |
 | `recipe_ingredients` | recette + objet | quantité |
 | `recipe_teachers` | recette + PNJ | prix pour l'apprendre |
 | `quest_givers` | quête + PNJ | qui donne la quête |
 | `quest_steps` | quête + n° d'étape | texte de l'étape, PNJ à voir ; choix et option si l'étape n'existe que sur ce chemin |
 | `quest_step_npcs` | étape + PNJ | les autres PNJ d'une étape qui en a plusieurs |
-| `quest_step_needs` | étape + objet, monstre ou ressource | objets à apporter, monstres à tuer, XP, or, PA, PM ou honneur à payer ; quantité |
+| `quest_step_needs` | étape + n° de besoin | objet à apporter, monstre à tuer, XP, or, PA, PM ou honneur à payer ; quantité ; classe ou option dont il dépend |
 | `quest_choices` | quête + n° de choix | étape qu'il termine (vide : en acceptant la quête) ; sorte : `path` (change la suite), `quiz` (une bonne réponse, les autres font recommencer), `pick` (récompense au choix) ; question |
 | `quest_options` | choix + n° d'option | libellé ; bonne réponse (quiz) ; étape suivante |
-| `quest_rewards` | quête + n° de récompense | XP, or, PA, PM, honneur, objet, compétence, classe ou accès à une carte ; quantité ; étape qui la donne (vide : en acceptant la quête) ; option ou classe dont elle dépend ; tirage au sort |
+| `quest_rewards` | quête + n° de récompense | XP, or, PA, PM, honneur, objet, compétence, classe ou accès à une carte ; quantité ; étape qui la donne (vide : en acceptant la quête) ; option, classe ou faction dont elle dépend ; tirage au sort |
 | `quest_prereqs` | quête + autre quête | `requires` : quête à finir avant ; `excludes` : prendre l'une ferme l'autre ; raison |
 
 Une quête se lit étape par étape : chaque étape demande des objets ou des ressources, peut poser un choix,
@@ -146,6 +162,11 @@ et donne des récompenses quand elle est terminée.
 - **Chemins** (« option A : ceci, puis cela ; option B : autre chose ») : les étapes propres à un chemin portent
   le choix et l'option qui y mènent ; les récompenses propres à une option aussi.
 - **Récompense selon la classe** : même étape, une ligne par classe, avec `class`.
+- **Demande selon la classe** (« Le Noël d'une nouvelle ère » : 15 pommes de pin pour un Moine, des bougies pour
+  un Magicien…) : une ligne de `quest_step_needs` par objet et par classe, avec `class`. Selon une option : `choice`
+  et `option`.
+- **Selon la faction** : `quests.faction` réserve la quête à une faction ; `quest_rewards.faction` réserve une
+  récompense à ses membres. Un objet à plusieurs versions donné en récompense est celui de la faction du joueur.
 - `quests` porte aussi le niveau minimum et si la quête se refait.
 
 `roles` reprend les types de PNJ du jeu : `questNpc`, `merchant`, `guard`, `innkeeper`, `conveyor`

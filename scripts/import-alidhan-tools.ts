@@ -24,10 +24,10 @@ const event = (e?: string) => (e && /^Noël/.test(e) ? 'noel' : undefined);
 
 // One op per row; later calls for the same row add fields without overwriting set ones.
 const TABLE_ORDER = [
-  'lists', 'events', 'maps', 'items', 'mobs', 'npcs', 'skills', 'quests', 'recipes',
+  'lists', 'events', 'factions', 'maps', 'items', 'item_variants', 'mobs', 'npcs', 'skills', 'quests', 'recipes',
   'item_stats', 'spawns', 'drops', 'warps', 'npc_roles', 'shop_items', 'teleports', 'trainers',
   'recipe_ingredients', 'recipe_teachers', 'quest_givers', 'quest_choices', 'quest_options', 'quest_steps',
-  'quest_step_npcs', 'quest_step_needs', 'quest_rewards', 'quest_prereqs',
+  'quest_step_npcs', 'quest_step_needs', 'quest_rewards', 'quest_prereqs', 'dialogs', 'dialog_options',
 ];
 const rows = new Map<string, { table: string; key: Record<string, unknown>; set: Record<string, unknown> }>();
 function put(table: string, key: Record<string, unknown>, set: Record<string, unknown> = {}) {
@@ -45,6 +45,19 @@ const listValue = (list: string, v?: string | null) => {
 };
 put('events', { id: 'noel' }, { name: 'Noël', kind: 'event' });
 
+// The factions our dialogues name. Ids are the first word, so the game's longer names land on the same row.
+const factionId = (name: string) => slug(name).split('-')[0];
+const faction = (name?: string) => {
+  if (!name) return undefined;
+  put('factions', { id: factionId(name) }, { name });
+  return factionId(name);
+};
+for (const f of ['Cartel de Brumebois', 'Royalistes', 'Exilés', 'Brigands', 'Ermites']) faction(f);
+
+const variantSold = (npcKey: string, name: string, id: string) => {
+  const colour = /_([a-z]+)\.png$/.exec(x.stockImages[npcKey]?.[name] ?? '')?.[1];
+  return colour && rows.has('item_variants' + JSON.stringify({ item: id, variant: colour })) ? colour : undefined;
+};
 const mapName = new Map<string, string>();
 for (const m of d.maps) mapName.set(m.id, m.name);
 const map = (id: string, name?: string) => {
@@ -84,6 +97,7 @@ const measuredRespawn = (name: string) => {
 for (const m of d.maps) {
   put('maps', { id: m.id }, {
     name: m.name, width: m.w, height: m.h, reduced_xp: m.xpZone === 'REDUCED' ? true : undefined, image: x.maps[m.id],
+    description: x.mapInfo[m.id]?.description, faction: faction(x.mapInfo[m.id]?.faction), blocked: x.mapInfo[m.id]?.blocked,
   });
   for (const e of m.exits ?? []) {
     put('warps', { map: m.id, x: e.at[0], y: e.at[1], variant: '' }, { to_map: map(e.toId, e.to), min_level: e.minLevel });
@@ -95,11 +109,16 @@ for (const i of d.items) {
     image: x.items[i.name], description: i.desc, category: listValue('item_categories', i.cat), slot: listValue('slots', i.slot),
     weapon_type: listValue('weapon_types', i.type), class: listValue('classes', i.cls), level: i.level,
     rarity: listValue('rarities', i.rarity), weight: i.weight, sell_price: i.sell, event: event(i.event),
+    requires_allegiance: x.itemInfo[i.name]?.requiresAllegiance,
   });
+  // A faction's mark: the same item in each faction's colour, named after the image (bandeau_vert → vert).
+  const mark = /appartenance (?:au|aux|à la|à l') ?(.+?)\.?$/i.exec(i.desc ?? '');
+  const colour = /_([a-z]+)\.png$/.exec(x.items[i.name] ?? '')?.[1];
+  if (mark && colour) put('item_variants', { item: id, variant: colour }, { faction: faction(mark[1]), image: x.items[i.name], description: i.desc });
   for (const [stat, value] of Object.entries(i.stats ?? {})) {
     if (value) put('item_stats', { item: id, stat: listValue('stats', stat) }, { value });
   }
-  for (const s of i.sold ?? []) put('shop_items', { npc: npc(s.npc), item: id }, { price: s.price });
+  for (const s of i.sold ?? []) put('shop_items', { npc: npc(s.npc), item: id }, { price: s.price, variant: variantSold(s.npc, i.name, id) });
 }
 
 for (const m of d.monsters) {
@@ -123,11 +142,15 @@ for (const n of d.npcs) {
   });
   put('npc_roles', { npc: n.key, role: listValue('npc_roles', n.kind) });
   for (const s of n.stock ?? []) {
-    put('shop_items', { npc: n.key, item: item(s.name, { level: s.level, rarity: listValue('rarities', s.rarity) }) }, { price: s.price });
+    const it = item(s.name, { level: s.level, rarity: listValue('rarities', s.rarity) });
+    put('shop_items', { npc: n.key, item: it }, { price: s.price, variant: variantSold(n.key, s.name, it) });
   }
   for (const s of n.skills ?? []) put('trainers', { npc: n.key, skill: skill(s.name) }, { price: s.price, min_level: s.minLevel });
   for (const t of n.destinations ?? []) {
-    put('teleports', { npc: n.key, to_map: map(t.mapId, t.map) }, { min_level: t.minLevel, max_level: t.maxLevel, mp_cost: t.mp });
+    const cost = x.teleports[n.key]?.[t.mapId] ?? {};
+    put('teleports', { npc: n.key, to_map: map(t.mapId, t.map) }, {
+      min_level: t.minLevel, max_level: t.maxLevel, mp_cost: t.mp ?? cost.mp, ap_cost: cost.ap, gold_cost: cost.gold,
+    });
   }
 }
 
@@ -135,7 +158,7 @@ for (const s of d.skills) {
   const id = skill(s.name);
   put('skills', { id }, {
     class: listValue('classes', s.cls), type: listValue('skill_types', s.type), description: s.desc, ap_cost: s.ap,
-    mana_cost: s.mana, cooldown: s.cooldown, range: s.range, min_level: s.minLevel,
+    mana_cost: s.mana, cooldown: s.cooldown, range: s.range, min_level: s.minLevel, max_upgrades: x.skillInfo[s.name]?.maxUpgrades,
   });
   for (const t of s.taughtBy ?? []) put('trainers', { npc: npc(t.npc), skill: id }, { price: t.price, min_level: t.minLevel });
 }
@@ -162,6 +185,14 @@ const choiceKind = (labels: string[]) => {
   const first = labels.map((l) => l.split(/\s+/)[0].toLowerCase());
   return labels.length > 1 && first.every((w) => w === first[0]) ? 'pick' : 'path';
 };
+// Needs that depend on the class: ali-wiki lists them by class; ours, seen with one class, match one of its lists.
+const classes = new Set<string>([...d.items, ...d.skills].map((i: any) => i.cls).filter(Boolean));
+const sameNeeds = (a: any[], b: any[]) => a.length === b.length && a.every((n) => b.some((m) => m.item === n.item && m.qty === n.qty));
+const classOf = (name: string, needs: any[]) => {
+  if (!needs.length) return undefined;
+  const match = Object.entries<any[]>(x.classNeeds[name] ?? {}).find(([label, list]) => classes.has(label) && sameNeeds(needs, list));
+  return match ? listValue('classes', match[0]) : undefined;
+};
 for (const q of d.quests) {
   const id = quest(q.name);
   const steps = q.steps ?? [];
@@ -171,12 +202,14 @@ for (const q of d.quests) {
     const [main, ...others] = s.npcs ?? [];
     put('quest_steps', { quest: id, step }, { text: s.text, npc: main ? npc(main) : undefined });
     for (const n of others) put('quest_step_npcs', { quest: id, step, npc: npc(n) });
-    for (const n of s.needs ?? []) put('quest_step_needs', { quest: id, step, kind: 'item', target: item(n.item) }, { quantity: n.qty });
+    let need = 0;
+    const cls = classOf(q.name, s.needs ?? []);
+    for (const n of s.needs ?? []) put('quest_step_needs', { quest: id, step, need: need++ }, { kind: 'item', target: item(n.item), quantity: n.qty, class: cls });
     for (const k of s.kills ?? []) {
-      if (d.monsters.some((m: any) => m.name === k.monster)) put('quest_step_needs', { quest: id, step, kind: 'mob', target: slug(k.monster) }, { quantity: k.qty });
+      if (d.monsters.some((m: any) => m.name === k.monster)) put('quest_step_needs', { quest: id, step, need: need++ }, { kind: 'mob', target: slug(k.monster), quantity: k.qty });
     }
     for (const c of s.costs ?? []) {
-      if (RESOURCES.includes(c.resource)) put('quest_step_needs', { quest: id, step, kind: c.resource, target: '' }, { quantity: c.qty });
+      if (RESOURCES.includes(c.resource)) put('quest_step_needs', { quest: id, step, need: need++ }, { kind: c.resource, quantity: c.qty });
     }
   });
 
@@ -220,6 +253,27 @@ for (const q of d.quests) {
 // Quests the game makes you choose between: taking one closes the others.
 for (const group of x.exclusive ?? []) {
   for (const a of group) for (const b of group) if (a !== b) put('quest_prereqs', { quest: quest(a), required: quest(b) }, { kind: 'excludes' });
+}
+
+// Dialogues, tied to the quest step they complete when the tool links them ('__start__': the one offering it).
+for (const g of Object.values<any>(x.dialogs)) {
+  let quest_: string | undefined;
+  let step: number | undefined;
+  if (g.anchor) {
+    const q = d.quests.find((q: any) => q.name === g.anchor.quest);
+    if (q) {
+      quest_ = quest(q.name);
+      const i = (q.steps ?? []).findIndex((s: any) => s.text === g.anchor.after);
+      step = i >= 0 ? i : undefined;
+    }
+  }
+  put('dialogs', { npc: npc(g.npc), dialog: g.id }, { text: g.text, opens: g.opens || undefined, quest: quest_, step });
+}
+for (const g of Object.values<any>(x.dialogs)) {
+  g.options.forEach((label: string, option: number) => {
+    const next = g.next[option];
+    put('dialog_options', { npc: g.npc, dialog: g.id, option }, { label, next: next && x.dialogs[`${g.npc}|${next}`] ? next : undefined });
+  });
 }
 
 // ali-wiki: their values for mobs we have seen (same image), only where they agree with what we measured.

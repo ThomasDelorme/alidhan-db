@@ -13,10 +13,11 @@ const TABLE_LABELS = {
   recipe_teachers: 'Maîtres des recettes', quest_givers: 'Donneurs de quête', quest_steps: 'Étapes de quête',
   quest_step_needs: 'Besoins des étapes', quest_rewards: 'Récompenses de quête', quest_choices: 'Choix de quête',
   quest_prereqs: 'Liens entre quêtes', quest_options: 'Options des choix', quest_step_npcs: 'PNJ des étapes',
+  factions: 'Factions', item_variants: "Versions d'objets", dialogs: 'Dialogues', dialog_options: 'Réponses aux dialogues',
 };
 const GROUPS = [
-  ['Contenu', ['maps', 'mobs', 'npcs', 'items', 'skills', 'quests', 'recipes', 'zones', 'map_variants']],
-  ['Liens', ['spawns', 'drops', 'warps', 'item_stats', 'npc_roles', 'shop_items', 'teleports', 'trainers',
+  ['Contenu', ['maps', 'mobs', 'npcs', 'items', 'skills', 'quests', 'recipes', 'factions', 'dialogs', 'zones', 'map_variants', 'item_variants']],
+  ['Liens', ['spawns', 'drops', 'warps', 'item_stats', 'npc_roles', 'shop_items', 'teleports', 'trainers', 'dialog_options',
     'recipe_ingredients', 'recipe_teachers', 'quest_givers', 'quest_steps', 'quest_step_npcs', 'quest_step_needs',
     'quest_rewards', 'quest_choices', 'quest_options', 'quest_prereqs']],
   ['Référentiel', ['lists', 'events', 'event_editions', 'updates']],
@@ -39,6 +40,9 @@ const FIELD_LABELS = {
   created_at: 'Créé le', created_by: 'Créé par', updated_at: 'Modifié le', contributor: 'Modifié par',
   seq: 'N° de modification', deleted: 'Supprimé', question: 'Question', option: 'Option', correct: 'Bonne réponse',
   reward: 'N° de récompense', pool: 'Tirage au sort', repeatable: 'Répétable',
+  faction: 'Faction', blocked: 'Cases bloquées', requires_allegiance: 'Allégeance requise', max_upgrades: 'Améliorations max.',
+  gold_cost: 'Coût en or', need: 'N° de besoin', dialog: 'Dialogue', opens: 'Ouvre la conversation',
+  next: 'Mène à',
 };
 /** Fixed values as people read them. */
 const ENUM_LABELS = {
@@ -48,17 +52,17 @@ const ENUM_LABELS = {
 };
 const enumLabel = (v) => ENUM_LABELS[v] || v;
 const IMAGE_FIELDS = new Set(['image', 'map_icon', 'portrait']);
-const IMAGE_OF = { maps: ['image'], mobs: ['image'], npcs: ['map_icon', 'portrait'], items: ['image'], skills: ['image'], map_variants: ['image'] };
+const IMAGE_OF = { maps: ['image'], mobs: ['image'], npcs: ['map_icon', 'portrait'], items: ['image'], skills: ['image'], map_variants: ['image'], item_variants: ['image'], factions: ['image'] };
 const imageOf = (table, r) => (IMAGE_OF[table] || []).map((f) => r?.[f]).find(Boolean) || null;
 const TABLE_ICON = {
   maps: 'map', map_variants: 'map', zones: 'compass', mobs: 'monster', npcs: 'npc', items: 'item', skills: 'skill',
-  quests: 'quest', recipes: 'note', events: 'clock', event_editions: 'clock', updates: 'download', lists: 'list',
+  quests: 'quest', recipes: 'note', factions: 'flag', dialogs: 'note', item_variants: 'item', events: 'clock', event_editions: 'clock', updates: 'download', lists: 'list',
 };
 /** Fields shown as summary cards at the top of a record, when set. */
 const SUMMARY = {
-  maps: ['zone', 'reduced_xp'], mobs: ['level', 'hp', 'danger', 'respawn_seconds', 'gold', 'damage'],
-  npcs: [], items: ['category', 'slot', 'level', 'class', 'rarity', 'sell_price', 'weight', 'effect'],
-  skills: ['class', 'rank', 'type', 'min_level', 'ap_cost', 'mana_cost', 'cooldown', 'range'], quests: ['min_level', 'repeatable'],
+  maps: ['zone', 'faction', 'reduced_xp'], mobs: ['level', 'hp', 'danger', 'respawn_seconds', 'gold', 'damage'],
+  npcs: [], items: ['category', 'slot', 'level', 'class', 'rarity', 'sell_price', 'weight', 'effect', 'requires_allegiance'],
+  skills: ['class', 'rank', 'type', 'min_level', 'ap_cost', 'mana_cost', 'cooldown', 'range', 'max_upgrades'], quests: ['min_level', 'repeatable', 'faction'],
   recipes: ['job', 'grade', 'level', 'ap_cost', 'duration'],
 };
 
@@ -75,7 +79,7 @@ const ICON_PATHS = {
   list: 'M9 6h11 M9 12h11 M9 18h11 M4 6h.01 M4 12h.01 M4 18h.01',
   check: 'M5 12l5 5 9-10', compass: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M15.5 8.5l-2 5-5 2 2-5z',
   pin: 'M12 21s-6-5.3-6-11a6 6 0 0 1 12 0c0 5.7-6 11-6 11z M12 8a2 2 0 1 0 0 4a2 2 0 1 0 0-4z',
-  note: 'M5 4h14v16H5z M8 8h8 M8 12h8 M8 16h5', clock: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 7v5l3 2',
+  note: 'M5 4h14v16H5z M8 8h8 M8 12h8 M8 16h5', flag: 'M5 21V4 M5 4h11l-2 4l2 4H5', clock: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 7v5l3 2',
   right: 'M9 6l6 6-6 6', download: 'M12 4v11 M7 10l5 5 5-5 M5 20h14', upload: 'M12 20V9 M7 14l5-5 5 5 M5 4h14',
   trash: 'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13', edit: 'M4 20h4L19 9l-4-4L4 16z',
   link: 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1 M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1',
@@ -979,9 +983,11 @@ function summaryCards(table, row) {
 /** What matters first on a record: its place on the map. */
 function overview(table, row, params) {
   if (table === 'maps') return h('div', { class: 'section' }, mapPanel(row, { focus: parseCells(params.get('focus')) }));
-  if (table === 'npcs' && row.map && get('maps', [row.map])) {
-    return h('div', { class: 'section' }, h('div', { class: 'section-head' }, h('h3', {}, 'Sur la carte')),
+  if (table === 'npcs') {
+    const onMapPart = row.map && get('maps', [row.map]) && h('div', { class: 'section' }, h('div', { class: 'section-head' }, h('h3', {}, 'Sur la carte')),
       mapPanel(get('maps', [row.map]), { focus: row.x != null ? [[row.x, row.y]] : [], compact: true }));
+    const talk = dialogTree(row);
+    return onMapPart || talk ? h('div', {}, onMapPart, talk) : null;
   }
   if (table === 'quests') return questWalkthrough(row);
   if (table === 'mobs') {
@@ -1003,7 +1009,39 @@ function overview(table, row, params) {
 }
 const parseCells = (s) => (s ? s.split(';').map((c) => c.split(',').map(Number)).filter((c) => c.length === 2 && c.every(Number.isFinite)) : []);
 
+// ── Dialogues ──
+/** An NPC's dialogues: those opening a conversation first, each answer pointing to the dialogue it leads to. */
+function dialogTree(npc) {
+  const all = live('dialogs').filter((d) => d.npc === npc.id);
+  if (!all.length) return null;
+  const options = live('dialog_options').filter((o) => o.npc === npc.id);
+  const order = [...all].sort((a, b) => (b.opens ? 1 : 0) - (a.opens ? 1 : 0) || (a.quest || '').localeCompare(b.quest || '') || (a.step ?? -1) - (b.step ?? -1));
+  const anchor = (d) => `dlg-${d.dialog}`;
+  return h('div', { class: 'section' },
+    h('div', { class: 'section-head' }, h('h3', {}, `Dialogues (${all.length})`),
+      btn('Ajouter', { icon: 'plus', small: true, href: `#/new/dialogs?prefill=${encodeURIComponent(JSON.stringify({ npc: npc.id }))}` })),
+    h('div', { class: 'dialogs' }, order.map((d) => h('div', { class: 'card dialog', id: anchor(d) },
+      h('div', { class: 'qhead' },
+        d.opens && h('span', { class: 'chip' }, 'Début de conversation'),
+        d.quest && h('a', { class: 'chip', href: linkTo('quests', get('quests', [d.quest]) || { id: d.quest }) },
+          `${refLabel('quests', d.quest)}${d.step != null ? ` · termine l’étape ${d.step}` : ' · propose la quête'}`),
+        h('a', { class: 'muted', href: linkTo('dialogs', d), title: 'Modifier' }, icon('edit', 12))),
+      h('p', { class: 'dtext' }, d.text),
+      options.filter((o) => o.dialog === d.dialog).sort((a, b) => a.option - b.option).map((o) => h('div', { class: 'dopt' }, '» ', o.label,
+        o.next && h('a', { class: 'muted', href: '#', onclick: (e) => { e.preventDefault(); document.getElementById(`dlg-${o.next}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, ' → suite')))))));
+}
+
 // ── Carte ──
+/** Blocked cells of a map, from its base64 bitmap. */
+function blockedCells(map) {
+  if (!map.blocked || !map.width) return [];
+  const bytes = atob(map.blocked);
+  const out = [];
+  for (let i = 0; i < bytes.length * 8 && i < map.width * map.height; i++) {
+    if (bytes.charCodeAt(i >> 3) & (1 << (i & 7))) out.push([i % map.width, Math.floor(i / map.width)]);
+  }
+  return out;
+}
 /** Everything placed on a map, optionally for one variant only ('' = base map). */
 function onMap(mapId, variant = null) {
   const v = (r) => variant === null || (r.variant ?? '') === variant;
@@ -1053,6 +1091,9 @@ function mapPanel(map, { focus = [], compact = false } = {}) {
         backgroundImage: 'linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px)',
         backgroundSize: `calc(100% / ${W}) calc(100% / ${H})`,
       } }));
+      for (const [x, y] of blockedCells(map)) {
+        el.append(h('div', { class: 'blocked', style: { left: `${(x / W) * 100}%`, top: `${(y / H) * 100}%`, width: `${100 / W}%`, height: `${100 / H}%` } }));
+      }
       for (const c of cells.values()) {
         if (c.x < 0 || c.y < 0 || c.x >= W || c.y >= H) continue;
         const n = c.spawns.length + c.npcs.length + c.warps.length;
@@ -1083,6 +1124,7 @@ function mapPanel(map, { focus = [], compact = false } = {}) {
       fill(board,
         h('div', { class: 'legend muted' },
           h('span', {}, h('span', { class: 'sw mob' }), ' monstre'), h('span', {}, h('span', { class: 'sw npc' }), ' PNJ'), h('span', {}, h('span', { class: 'sw warp' }), ' sortie'),
+          map.blocked && h('span', {}, h('span', { class: 'sw blocked' }), ' case bloquée'),
           variants.length > 0 && h('select', { class: 'variant', onchange: (e) => { variant = e.target.value; draw(); } },
             h('option', { value: '' }, 'Carte de base'), variants.map((v) => h('option', { value: v.variant, selected: v.variant === variant }, `Variante : ${v.variant}`))),
           h('span', {}, `Clic sur une sortie : la carte suivante ; sur une case : son contenu${compact ? '' : ' (Maj+clic pour une sortie)'}.`)),
@@ -1223,7 +1265,8 @@ function rewardList(rewards) {
     else { const g = [r]; pools.set(r.pool, g); out.push(g); }
   }
   return out.map((g) => h('span', { class: 'chip hi' },
-    g.map((r, i) => [i ? ' ou ' : '', rewardText(r), r.class ? ` (${display('quest_rewards', 'class', r.class, r)})` : '']),
+    g.map((r, i) => [i ? ' ou ' : '', rewardText(r), r.class ? ` (${display('quest_rewards', 'class', r.class, r)})` : '',
+      r.faction ? ` (${refLabel('factions', r.faction)})` : '']),
     g.length > 1 ? ' — au hasard' : '',
     h('a', { class: 'muted', href: linkTo('quest_rewards', g[0]), title: 'Modifier' }, ' ', icon('edit', 11))));
 }
@@ -1261,9 +1304,12 @@ function questWalkthrough(q) {
         s.option != null && h('span', { class: 'chip' }, `si « ${options.find((o) => o.choice === s.choice && o.option === s.option)?.label || '?'} »`)),
       npcsHere.length > 0 && h('div', { class: 'muted' }, 'Avec ', npcsHere.map((id, i) => [i ? ', ' : '', npcLink(id)])),
       n.length > 0 && h('div', {}, 'Demande : ', n.map((x) => h('span', { class: 'chip' },
-        ['item', 'mob'].includes(x.kind) ? [`${x.quantity ?? '?'} × `, display('quest_step_needs', 'target', x.target, x)] : `${x.quantity ?? '?'} ${enumLabel(x.kind)}`, ' '))),
+        ['item', 'mob'].includes(x.kind) ? [`${x.quantity ?? '?'} × `, display('quest_step_needs', 'target', x.target, x)] : `${x.quantity ?? '?'} ${enumLabel(x.kind)}`,
+        x.class && ` (${x.class})`, x.option != null && ` (si « ${options.find((o) => o.choice === x.choice && o.option === x.option)?.label || '?'} »)`,
+        h('a', { class: 'muted', href: linkTo('quest_step_needs', x), title: 'Modifier' }, ' ', icon('edit', 11))))),
       rewards.filter((r) => plain(r) && r.step === s.step).length > 0 && h('div', {}, 'Terminée, donne : ', rewardList(rewards.filter((r) => plain(r) && r.step === s.step))),
-      choices.filter((c) => c.step === s.step).map(choiceBlock));
+      choices.filter((c) => c.step === s.step).map(choiceBlock),
+      add('Besoin', 'quest_step_needs', { quest: q.id, step: s.step, need: n.reduce((m, x) => Math.max(m, x.need + 1), 0), kind: 'item' }));
   };
   const startRewards = rewards.filter((r) => plain(r) && r.step == null);
   const startChoices = choices.filter((c) => c.step == null);

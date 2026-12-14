@@ -1,5 +1,6 @@
 // Reads a snapshot of the alidhan-tools server database and keeps what the encyclopedia export leaves out:
-// game image paths, exact HP, game ids of skills and quests, measured respawn times, exclusive quests. No player data.
+// game image paths, exact HP, game ids of skills and quests, measured respawn times, exclusive quests, dialogues,
+// map details, teleport costs. No player data.
 // Usage: node scripts/extract-alidhan-tools.ts <alidhan.db> <out.json>
 import { DatabaseSync } from 'node:sqlite';
 import { writeFileSync } from 'node:fs';
@@ -47,6 +48,72 @@ for (const r of all('respawns')) {
 const exclusive = [...new Set(all('dialogs').filter((d) => d.questChoices?.length > 1).map((d) => JSON.stringify([...d.questChoices].sort())))]
   .map((s) => JSON.parse(s) as string[]);
 
-const extras = { maps, mobs, npcs, items, skills, quests, respawn, exclusive };
+// Map details the recorder keeps since 9.45: description, faction, blocked cells.
+const mapInfo: Record<string, { description?: string; faction?: string; blocked?: string }> = {};
+for (const m of all('maps')) {
+  const e = { description: m.description || undefined, faction: m.faction || undefined, blocked: m.blocked || undefined };
+  if (e.description || e.faction || e.blocked) mapInfo[m.id] = e;
+}
+// A warp shows the description and faction of the map it leads to.
+for (const m of all('maps')) {
+  for (const w of m.warps ?? []) {
+    if (!w.destId || !(w.destDescription || w.destFaction)) continue;
+    const e = (mapInfo[w.destId] ??= {});
+    e.description ??= w.destDescription;
+    e.faction ??= w.destFaction;
+  }
+}
+
+const itemInfo: Record<string, { requiresAllegiance?: boolean }> = {};
+for (const i of all('items')) if (typeof i.requiresAllegiance === 'boolean') itemInfo[i.name] = { requiresAllegiance: i.requiresAllegiance };
+const skillInfo: Record<string, { maxUpgrades?: number }> = {};
+for (const s of all('skills')) if (s.maxUpgrades) skillInfo[s.name] = { maxUpgrades: s.maxUpgrades };
+// Shops: the image of what each NPC sells tells which version of an item it is.
+const stockImages: Record<string, Record<string, string>> = {};
+for (const n of all('npcs')) for (const s of n.stock ?? []) if (path(s.image)) (stockImages[n.key] ??= {})[s.name] = path(s.image)!;
+const teleports: Record<string, Record<string, { ap?: number; mp?: number; gold?: number }>> = {};
+for (const n of all('npcs')) {
+  for (const t of n.destinations ?? []) (teleports[n.key] ??= {})[t.mapId] = { ap: t.apCost, mp: t.mpCost, gold: t.goldCost };
+}
+
+// Dialogues. The same dialogue seen again with other numbers in it (event counters) is one dialogue: its id
+// hashes the text without digits, and the latest text is kept.
+const plain = (html: string) => html.replace(/<br\s*\/?>|<\/p>/gi, '\n').replace(/<[^>]+>/g, '')
+  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0*39;/g, "'")
+  .split('\n').map((l) => l.replace(/[ \t\r]+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+const hash = (s: string) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(36);
+};
+const raw = all('dialogs').filter((r) => plain(r.dialog ?? ''));
+const idOf = new Map<string, string>();
+for (const r of raw) idOf.set(r.key, hash(`${r.npcKey}\u0001${plain(r.dialog).replace(/\d+/g, '#')}\u0001${(r.options ?? []).map((o: any) => o.message).join('\u0001')}`));
+const anchors = new Map<string, any>(all('links').filter((l) => l.type === 'anchor' && l.active && l.quest).map((l) => [l.dialogKey, l]));
+const dialogs: Record<string, any> = {};
+for (const r of raw.sort((a, b) => a.lastSeen - b.lastSeen)) {
+  const key = `${r.npcKey}|${idOf.get(r.key)}`;
+  const prev = dialogs[key];
+  const a = anchors.get(r.key) ?? prev?.anchor;
+  const next = new Map<number, string>(prev ? Object.entries(prev.next).map(([k, v]) => [Number(k), v as string]) : []);
+  (r.options ?? []).forEach((o: any, n: number) => {
+    const to = r.next?.find((x: any) => x.optionId === o.id)?.to;
+    if (to && idOf.has(to)) next.set(n, idOf.get(to)!);
+  });
+  dialogs[key] = {
+    npc: r.npcKey, id: idOf.get(r.key), text: plain(r.dialog), opens: (r.via ?? []).includes('Début de la conversation') || prev?.opens,
+    options: (r.options ?? []).map((o: any) => o.message), next: Object.fromEntries(next),
+    anchor: a ? { quest: a.quest, after: a.after } : undefined,
+  };
+}
+
+// ali-wiki's needs by class, to recognise which class our own records of a quest were made with.
+const classNeeds: Record<string, Record<string, { item: string; qty: number }[]>> = {};
+for (const e of all('ext')) {
+  if (e.store !== 'quests' || !e.data?.options?.length) continue;
+  for (const o of e.data.options) if (o.needs?.length) (classNeeds[e.id] ??= {})[o.label] = o.needs.map((n: any) => ({ item: n.item, qty: n.qty }));
+}
+
+const extras = { maps, mobs, npcs, items, skills, quests, respawn, exclusive, mapInfo, itemInfo, skillInfo, stockImages, teleports, dialogs, classNeeds };
 writeFileSync(out, JSON.stringify(extras, null, 1));
 console.log(Object.fromEntries(Object.entries(extras).map(([k, v]) => [k, Object.keys(v).length])));
