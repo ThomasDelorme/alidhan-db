@@ -145,7 +145,7 @@ function refsOf(p: Prepared, values: (name: string) => Value): { ref: Ref; field
     if (f.refBy && f.refBy.tables[String(kind)] && !values(name)) fail(p.i, `Required when ${f.refBy.field} is ${kind}`, name);
   }
   for (const parent of p.t.parents ?? []) {
-    if (parent.unlessEmpty && values(parent.unlessEmpty) === '') continue;
+    if (parent.unlessEmpty && (values(parent.unlessEmpty) ?? '') === '') continue;
     const pt = TABLES[parent.table];
     const byParent = Object.fromEntries(Object.entries(parent.cols).map(([local, remote]) => [remote, values(local)]));
     out.push({ field: Object.keys(parent.cols).join('+'), ref: { table: parent.table, key: pt.key.map((k) => byParent[k]) } });

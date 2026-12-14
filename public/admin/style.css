@@ -212,3 +212,16 @@ select.variant { width: auto; }
 .atlas .name { font-weight: bold; }
 p.bad { color: var(--bad); }
 .img.s128 { width: 128px; height: 128px; }
+
+/* Déroulé d'une quête */
+.qsteps { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.qstep { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--row); border-radius: 8px; background: var(--bg); }
+.qhead { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.qhead .num { min-width: 20px; height: 20px; border-radius: 50%; background: var(--sel); color: var(--hi); display: inline-grid; place-items: center; font-size: 11px; font-weight: bold; }
+.qchoice { margin-top: 4px; padding: 6px 10px; border-left: 2px solid var(--hi); }
+.qchoice ul { list-style: none; margin: 4px 0; padding: 0; display: grid; gap: 3px; }
+.qchoice li { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.qchoice .ok { color: var(--npc); }
+.qend { margin: 0 0 10px; display: grid; gap: 6px; }
+.qlinks { margin-bottom: 10px; display: grid; gap: 2px; }
+.chip a { color: inherit; }

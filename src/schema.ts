@@ -21,7 +21,7 @@ export interface Field {
 export interface Parent {
   table: string;
   cols: Record<string, string>;
-  /** Skip the check when this local field is `''`. */
+  /** Skip the check when this local field is empty (`''` or null). */
   unlessEmpty?: string;
 }
 
@@ -47,6 +47,9 @@ const int = (extra: Partial<Field> = {}): Field => ({ type: 'int', ...extra });
 const nat = (extra: Partial<Field> = {}): Field => ({ type: 'int', min: 0, ...extra });
 const ref = (table: string, extra: Partial<Field> = {}): Field => ({ type: 'text', ref: table, ...extra });
 const list = (name: string, extra: Partial<Field> = {}): Field => ({ type: 'text', list: name, ...extra });
+
+/** What a quest can ask for or give besides items. */
+const RESOURCES = ['xp', 'gold', 'ap', 'mp', 'honor'] as const;
 
 export const LISTS = [
   'classes', 'stats', 'item_categories', 'slots', 'weapon_types', 'rarities', 'jobs', 'job_grades',
@@ -119,7 +122,7 @@ export const TABLES: Record<string, Table> = {
   },
   quests: {
     key: ['id'], write: 'contributor', content: true,
-    fields: { id: gameId(), name: text({ required: true }), description: long(), xp: nat(), gold: nat() },
+    fields: { id: gameId(), name: text({ required: true }), description: long(), min_level: nat(), repeatable: { type: 'bool' } },
   },
   recipes: {
     key: ['id'], write: 'contributor', content: true,
@@ -179,34 +182,63 @@ export const TABLES: Record<string, Table> = {
     key: ['quest', 'npc'], write: 'contributor', content: true,
     fields: { quest: ref('quests'), npc: ref('npcs') },
   },
+  // Steps on one path only carry the choice and option that lead to them.
   quest_steps: {
     key: ['quest', 'step'], write: 'contributor', content: true,
-    fields: { quest: ref('quests'), step: nat(), text: long(), npc: ref('npcs') },
+    fields: { quest: ref('quests'), step: nat(), text: long(), npc: ref('npcs'), choice: nat(), option: nat() },
+    parents: [{ table: 'quest_options', cols: { quest: 'quest', choice: 'choice', option: 'option' }, unlessEmpty: 'option' }],
+  },
+  quest_step_npcs: {
+    key: ['quest', 'step', 'npc'], write: 'contributor', content: true,
+    fields: { quest: ref('quests'), step: nat(), npc: ref('npcs') },
+    parents: [{ table: 'quest_steps', cols: { quest: 'quest', step: 'step' } }],
   },
   quest_step_needs: {
     key: ['quest', 'step', 'kind', 'target'], write: 'contributor', content: true,
     fields: {
-      quest: ref('quests'), step: nat(), kind: { type: 'text', enum: ['item', 'mob', 'gold'] },
+      quest: ref('quests'), step: nat(), kind: { type: 'text', enum: ['item', 'mob', ...RESOURCES] },
       target: { type: 'text', refBy: { field: 'kind', tables: { item: 'items', mob: 'mobs' } } },
       quantity: nat(),
     },
     parents: [{ table: 'quest_steps', cols: { quest: 'quest', step: 'step' } }],
   },
-  quest_rewards: {
-    key: ['quest', 'kind', 'target'], write: 'contributor', content: true,
-    fields: {
-      quest: ref('quests'), kind: { type: 'text', enum: ['item', 'class'] },
-      target: { type: 'text', refBy: { field: 'kind', tables: { item: 'items', class: 'list:classes' } } },
-      quantity: nat(),
-    },
-  },
+  // Asked to complete `step` (empty: when accepting the quest). path: the option changes what follows; quiz: one
+  // right answer, the others ask again; pick: a reward to choose.
   quest_choices: {
     key: ['quest', 'choice'], write: 'contributor', content: true,
-    fields: { quest: ref('quests'), choice: nat(), label: text({ required: true }), reward_class: list('classes'), next_step: nat() },
+    fields: {
+      quest: ref('quests'), choice: nat(), step: nat(), kind: { type: 'text', enum: ['path', 'quiz', 'pick'], required: true },
+      question: text(),
+    },
+    parents: [{ table: 'quest_steps', cols: { quest: 'quest', step: 'step' }, unlessEmpty: 'step' }],
+  },
+  quest_options: {
+    key: ['quest', 'choice', 'option'], write: 'contributor', content: true,
+    fields: {
+      quest: ref('quests'), choice: nat(), option: nat(), label: text({ required: true }), correct: { type: 'bool' }, next_step: nat(),
+    },
+    parents: [{ table: 'quest_choices', cols: { quest: 'quest', choice: 'choice' } }],
+  },
+  // A reward comes when its step is completed (empty: when accepting the quest), may depend on an option or a
+  // class, and rewards sharing a pool are alternatives drawn at random.
+  quest_rewards: {
+    key: ['quest', 'reward'], write: 'contributor', content: true,
+    fields: {
+      quest: ref('quests'), reward: nat(), step: nat(), choice: nat(), option: nat(), class: list('classes'), pool: nat(),
+      kind: { type: 'text', enum: [...RESOURCES, 'item', 'skill', 'class', 'map'], required: true },
+      target: { type: 'text', refBy: { field: 'kind', tables: { item: 'items', skill: 'skills', class: 'list:classes', map: 'maps' } } },
+      quantity: int(),
+    },
+    parents: [
+      { table: 'quest_steps', cols: { quest: 'quest', step: 'step' }, unlessEmpty: 'step' },
+      { table: 'quest_options', cols: { quest: 'quest', choice: 'choice', option: 'option' }, unlessEmpty: 'option' },
+    ],
   },
   quest_prereqs: {
     key: ['quest', 'required'], write: 'contributor', content: true,
-    fields: { quest: ref('quests'), required: ref('quests'), reason: text() },
+    fields: {
+      quest: ref('quests'), required: ref('quests'), kind: { type: 'text', enum: ['requires', 'excludes'], required: true }, reason: text(),
+    },
   },
 };
 

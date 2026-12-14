@@ -12,13 +12,13 @@ const TABLE_LABELS = {
   teleports: 'Téléportations', trainers: 'Compétences enseignées', recipe_ingredients: 'Ingrédients',
   recipe_teachers: 'Maîtres des recettes', quest_givers: 'Donneurs de quête', quest_steps: 'Étapes de quête',
   quest_step_needs: 'Besoins des étapes', quest_rewards: 'Récompenses de quête', quest_choices: 'Choix de quête',
-  quest_prereqs: 'Prérequis de quête',
+  quest_prereqs: 'Liens entre quêtes', quest_options: 'Options des choix', quest_step_npcs: 'PNJ des étapes',
 };
 const GROUPS = [
   ['Contenu', ['maps', 'mobs', 'npcs', 'items', 'skills', 'quests', 'recipes', 'zones', 'map_variants']],
   ['Liens', ['spawns', 'drops', 'warps', 'item_stats', 'npc_roles', 'shop_items', 'teleports', 'trainers',
-    'recipe_ingredients', 'recipe_teachers', 'quest_givers', 'quest_steps', 'quest_step_needs', 'quest_rewards',
-    'quest_choices', 'quest_prereqs']],
+    'recipe_ingredients', 'recipe_teachers', 'quest_givers', 'quest_steps', 'quest_step_npcs', 'quest_step_needs',
+    'quest_rewards', 'quest_choices', 'quest_options', 'quest_prereqs']],
   ['Référentiel', ['lists', 'events', 'event_editions', 'updates']],
 ];
 const FIELD_LABELS = {
@@ -37,8 +37,16 @@ const FIELD_LABELS = {
   build: 'Build', zone: 'Zone', width: 'Largeur', height: 'Hauteur', reduced_xp: 'XP réduite',
   trigger_quest: 'Quête déclencheuse', event: 'Événement', edition: 'Édition', seen_at: 'Vu le', source: 'Source',
   created_at: 'Créé le', created_by: 'Créé par', updated_at: 'Modifié le', contributor: 'Modifié par',
-  seq: 'N° de modification', deleted: 'Supprimé',
+  seq: 'N° de modification', deleted: 'Supprimé', question: 'Question', option: 'Option', correct: 'Bonne réponse',
+  reward: 'N° de récompense', pool: 'Tirage au sort', repeatable: 'Répétable',
 };
+/** Fixed values as people read them. */
+const ENUM_LABELS = {
+  xp: 'XP', gold: 'or', ap: 'PA', mp: 'PM', honor: 'honneur', item: 'objet', mob: 'monstre', skill: 'compétence',
+  class: 'classe', map: 'accès à une carte', path: 'chemin', quiz: 'quiz', pick: 'récompense au choix',
+  requires: 'demande', excludes: 'exclut', event: 'événement', season: 'saison',
+};
+const enumLabel = (v) => ENUM_LABELS[v] || v;
 const IMAGE_FIELDS = new Set(['image', 'map_icon', 'portrait']);
 const IMAGE_OF = { maps: ['image'], mobs: ['image'], npcs: ['map_icon', 'portrait'], items: ['image'], skills: ['image'], map_variants: ['image'] };
 const imageOf = (table, r) => (IMAGE_OF[table] || []).map((f) => r?.[f]).find(Boolean) || null;
@@ -50,7 +58,7 @@ const TABLE_ICON = {
 const SUMMARY = {
   maps: ['zone', 'reduced_xp'], mobs: ['level', 'hp', 'danger', 'respawn_seconds', 'gold', 'damage'],
   npcs: [], items: ['category', 'slot', 'level', 'class', 'rarity', 'sell_price', 'weight', 'effect'],
-  skills: ['class', 'rank', 'type', 'min_level', 'ap_cost', 'mana_cost', 'cooldown', 'range'], quests: ['xp', 'gold'],
+  skills: ['class', 'rank', 'type', 'min_level', 'ap_cost', 'mana_cost', 'cooldown', 'range'], quests: ['min_level', 'repeatable'],
   recipes: ['job', 'grade', 'level', 'ap_cost', 'duration'],
 };
 
@@ -286,6 +294,7 @@ function display(table, name, v, row) {
     return l?.label || String(v);
   }
   if (f.type === 'bool') return v ? 'oui' : 'non';
+  if (f.enum) return enumLabel(v);
   if (name === 'respawn_seconds') return fmtSeconds(v);
   return String(v);
 }
@@ -548,7 +557,7 @@ function inputFor(table, name, f, value, row, onChange) {
   if (name === 'deleted') return null;
   if (f.enum) {
     return h('select', { onchange: (e) => set(e.target.value || null) },
-      h('option', { value: '' }, '—'), f.enum.map((o) => h('option', { value: o, selected: o === value }, o)));
+      h('option', { value: '' }, '—'), f.enum.map((o) => h('option', { value: o, selected: o === value }, enumLabel(o))));
   }
   if (f.list) {
     const opts = listOptions(f.list);
@@ -974,6 +983,7 @@ function overview(table, row, params) {
     return h('div', { class: 'section' }, h('div', { class: 'section-head' }, h('h3', {}, 'Sur la carte')),
       mapPanel(get('maps', [row.map]), { focus: row.x != null ? [[row.x, row.y]] : [], compact: true }));
   }
+  if (table === 'quests') return questWalkthrough(row);
   if (table === 'mobs') {
     const byMap = new Map();
     for (const s of live('spawns').filter((x) => x.mob === row.id)) (byMap.get(s.map) || byMap.set(s.map, []).get(s.map)).push([s.x, s.y]);
@@ -1191,6 +1201,91 @@ function imagesCard() {
     fill(status, gauge, h('p', {}, `${paths.length - missing.length} images sur ${paths.length} sont copiées depuis le jeu.`), go);
   }).catch((e) => fill(status, e.message));
   return box;
+}
+
+// ── Déroulé d'une quête ──
+/** "500 XP", "2 × Potion de vie", "la compétence Escamotage". */
+function rewardText(r) {
+  if (['xp', 'gold', 'ap', 'mp', 'honor'].includes(r.kind)) return `${r.quantity ?? '?'} ${enumLabel(r.kind)}`;
+  const name = display('quest_rewards', 'target', r.target, r);
+  const link = refLink('quest_rewards', 'target', r.target, r);
+  const label = r.kind === 'item' ? [r.quantity > 1 ? `${r.quantity} × ` : '', link ? h('a', { href: link }, name) : name]
+    : [`${enumLabel(r.kind)} `, link ? h('a', { href: link }, name) : name];
+  return h('span', {}, label);
+}
+/** Rewards as chips; those sharing a pool read "A ou B (au hasard)". */
+function rewardList(rewards) {
+  const pools = new Map();
+  const out = [];
+  for (const r of rewards) {
+    if (r.pool == null) out.push([r]);
+    else if (pools.has(r.pool)) pools.get(r.pool).push(r);
+    else { const g = [r]; pools.set(r.pool, g); out.push(g); }
+  }
+  return out.map((g) => h('span', { class: 'chip hi' },
+    g.map((r, i) => [i ? ' ou ' : '', rewardText(r), r.class ? ` (${display('quest_rewards', 'class', r.class, r)})` : '']),
+    g.length > 1 ? ' — au hasard' : '',
+    h('a', { class: 'muted', href: linkTo('quest_rewards', g[0]), title: 'Modifier' }, ' ', icon('edit', 11))));
+}
+function questWalkthrough(q) {
+  const of = (t) => live(t).filter((r) => r.quest === q.id);
+  const steps = of('quest_steps').sort((a, b) => a.step - b.step);
+  const needs = of('quest_step_needs');
+  const extraNpcs = of('quest_step_npcs');
+  const choices = of('quest_choices').sort((a, b) => a.choice - b.choice);
+  const options = of('quest_options').sort((a, b) => a.option - b.option);
+  const rewards = of('quest_rewards').sort((a, b) => a.reward - b.reward);
+  const plain = (r) => r.choice == null;
+  const npcLink = (id) => h('a', { href: linkTo('npcs', get('npcs', [id]) || { id }) }, refLabel('npcs', id));
+  const add = (label, table, prefill) => btn(label, { small: true, icon: 'plus', variant: 'ghost', href: `#/new/${table}?prefill=${encodeURIComponent(JSON.stringify(prefill))}` });
+  const nextReward = rewards.reduce((m, r) => Math.max(m, r.reward + 1), 0);
+
+  const choiceBlock = (c) => h('div', { class: 'qchoice' },
+    h('div', {}, h('span', { class: 'chip' }, enumLabel(c.kind)), ' ', h('a', { href: linkTo('quest_choices', c) }, c.question || 'Choix')),
+    h('ul', {}, options.filter((o) => o.choice === c.choice).map((o) => {
+      const own = rewards.filter((r) => r.choice === c.choice && r.option === o.option);
+      const path = steps.filter((s) => s.choice === c.choice && s.option === o.option);
+      return h('li', {}, c.kind === 'quiz' && (o.correct ? h('span', { class: 'ok', title: 'Bonne réponse' }, icon('check', 12)) : h('span', { class: 'muted' }, '·')),
+        h('a', { href: linkTo('quest_options', o) }, o.label),
+        own.length > 0 && [' → ', rewardList(own)],
+        path.length > 0 && h('span', { class: 'muted' }, ` → étapes ${path.map((s) => s.step).join(', ')}`),
+        o.next_step != null && h('span', { class: 'muted' }, ` → étape ${o.next_step}`));
+    })),
+    add('Option', 'quest_options', { quest: q.id, choice: c.choice, option: options.filter((o) => o.choice === c.choice).length }));
+
+  const stepBlock = (s) => {
+    const n = needs.filter((x) => x.step === s.step);
+    const npcsHere = [s.npc, ...extraNpcs.filter((x) => x.step === s.step).map((x) => x.npc)].filter(Boolean);
+    return h('li', { class: 'qstep' },
+      h('div', { class: 'qhead' }, h('span', { class: 'num' }, s.step), h('a', { href: linkTo('quest_steps', s) }, s.text || '(étape sans texte)'),
+        s.option != null && h('span', { class: 'chip' }, `si « ${options.find((o) => o.choice === s.choice && o.option === s.option)?.label || '?'} »`)),
+      npcsHere.length > 0 && h('div', { class: 'muted' }, 'Avec ', npcsHere.map((id, i) => [i ? ', ' : '', npcLink(id)])),
+      n.length > 0 && h('div', {}, 'Demande : ', n.map((x) => h('span', { class: 'chip' },
+        ['item', 'mob'].includes(x.kind) ? [`${x.quantity ?? '?'} × `, display('quest_step_needs', 'target', x.target, x)] : `${x.quantity ?? '?'} ${enumLabel(x.kind)}`, ' '))),
+      rewards.filter((r) => plain(r) && r.step === s.step).length > 0 && h('div', {}, 'Terminée, donne : ', rewardList(rewards.filter((r) => plain(r) && r.step === s.step))),
+      choices.filter((c) => c.step === s.step).map(choiceBlock));
+  };
+  const startRewards = rewards.filter((r) => plain(r) && r.step == null);
+  const startChoices = choices.filter((c) => c.step == null);
+  // A mutual exclusion is stored both ways: shown once.
+  const links = live('quest_prereqs').filter((p) => p.quest === q.id
+    || (p.required === q.id && !(p.kind === 'excludes' && live('quest_prereqs').some((o) => o.quest === q.id && o.required === p.quest))));
+  const qlink = (id) => h('a', { href: linkTo('quests', get('quests', [id]) || { id }) }, refLabel('quests', id));
+  return h('div', { class: 'section card' },
+    h('div', { class: 'card-head' }, icon('quest', 14), h('h3', {}, 'Déroulé'),
+      add('Étape', 'quest_steps', { quest: q.id, step: steps.length }),
+      add('Choix', 'quest_choices', { quest: q.id, choice: choices.length, kind: 'path' }),
+      add('Récompense', 'quest_rewards', { quest: q.id, reward: nextReward })),
+    h('div', { class: 'body' },
+      links.length > 0 && h('div', { class: 'qlinks' }, links.map((p) => h('div', {},
+        p.quest === q.id
+          ? [p.kind === 'excludes' ? 'Ferme la quête ' : 'Demande d’avoir fini ', qlink(p.required)]
+          : [p.kind === 'excludes' ? 'Fermée par ' : 'Ouvre ', qlink(p.quest)],
+        p.reason && h('span', { class: 'muted' }, ` (${p.reason})`)))),
+      (startRewards.length > 0 || startChoices.length > 0) && h('div', { class: 'qend' }, h('h4', {}, 'En acceptant la quête'),
+        startRewards.length > 0 && h('div', {}, 'Donne : ', rewardList(startRewards)), startChoices.map(choiceBlock)),
+      steps.length ? h('ol', { class: 'qsteps' }, steps.map(stepBlock)) : h('div', { class: 'muted' }, 'Aucune étape relevée.'),
+      !rewards.length && h('div', { class: 'muted qend' }, 'Aucune récompense relevée.')));
 }
 
 start();

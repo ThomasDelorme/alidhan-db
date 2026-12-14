@@ -89,7 +89,7 @@ Petites listes gérées par les admins, pour que les trois outils emploient les 
 | `npcs` | type + id du jeu (`questNpc:53`) | nom, description, carte, x, y, `map_icon`, `portrait` |
 | `items` | slug du nom | voir ci-dessous |
 | `skills` | slug du nom (`boule-de-feu-2`) | nom, rang (I, II…), classe, type, description, coût en PA, coût en mana, recharge, portée, niveau minimum, image |
-| `quests` | id du jeu | nom, description, gains (XP, or) |
+| `quests` | id du jeu | nom, description, niveau minimum, répétable (les gains sont dans `quest_rewards`) |
 | `recipes` | id du jeu | objet obtenu, quantité, métier, grade, niveau, coût en PA, durée |
 
 Les PNJ ont un id par type dans le jeu : `questNpc:53` et `merchant:53` sont deux PNJ différents.
@@ -130,11 +130,23 @@ Une ligne par lien : ajouter un lien n'écrase jamais celui d'un autre.
 | `recipe_ingredients` | recette + objet | quantité |
 | `recipe_teachers` | recette + PNJ | prix pour l'apprendre |
 | `quest_givers` | quête + PNJ | qui donne la quête |
-| `quest_steps` | quête + n° d'étape | texte de l'étape, PNJ à voir |
-| `quest_step_needs` | étape + objet, monstre ou ressource | objets à apporter, monstres à tuer, or à payer ; quantité |
-| `quest_rewards` | quête + objet ou classe | objets gagnés (quantité) ; classe obtenue |
-| `quest_choices` | quête + n° de choix | une réponse qui change la suite ou la récompense (ex. : choisir sa classe) |
-| `quest_prereqs` | quête + quête requise | quête à finir avant ; raison (« rapporte Pierre précieuse ») |
+| `quest_steps` | quête + n° d'étape | texte de l'étape, PNJ à voir ; choix et option si l'étape n'existe que sur ce chemin |
+| `quest_step_npcs` | étape + PNJ | les autres PNJ d'une étape qui en a plusieurs |
+| `quest_step_needs` | étape + objet, monstre ou ressource | objets à apporter, monstres à tuer, XP, or, PA, PM ou honneur à payer ; quantité |
+| `quest_choices` | quête + n° de choix | étape qu'il termine (vide : en acceptant la quête) ; sorte : `path` (change la suite), `quiz` (une bonne réponse, les autres font recommencer), `pick` (récompense au choix) ; question |
+| `quest_options` | choix + n° d'option | libellé ; bonne réponse (quiz) ; étape suivante |
+| `quest_rewards` | quête + n° de récompense | XP, or, PA, PM, honneur, objet, compétence, classe ou accès à une carte ; quantité ; étape qui la donne (vide : en acceptant la quête) ; option ou classe dont elle dépend ; tirage au sort |
+| `quest_prereqs` | quête + autre quête | `requires` : quête à finir avant ; `excludes` : prendre l'une ferme l'autre ; raison |
+
+Une quête se lit étape par étape : chaque étape demande des objets ou des ressources, peut poser un choix,
+et donne des récompenses quand elle est terminée.
+
+- **Récompense au hasard** (« +5 000 ou +50 000 XP ») : une ligne par issue possible, avec le même numéro de
+  tirage (`pool`). Pas de probabilité, comme pour les butins.
+- **Chemins** (« option A : ceci, puis cela ; option B : autre chose ») : les étapes propres à un chemin portent
+  le choix et l'option qui y mènent ; les récompenses propres à une option aussi.
+- **Récompense selon la classe** : même étape, une ligne par classe, avec `class`.
+- `quests` porte aussi le niveau minimum et si la quête se refait.
 
 `roles` reprend les types de PNJ du jeu : `questNpc`, `merchant`, `guard`, `innkeeper`, `conveyor`
 (téléporteur), `craftsman`, `instructor`, `banker`, `arena`, `registrar`, `auctionNpc`, `specialNpc`,

@@ -26,8 +26,8 @@ const event = (e?: string) => (e && /^Noël/.test(e) ? 'noel' : undefined);
 const TABLE_ORDER = [
   'lists', 'events', 'maps', 'items', 'mobs', 'npcs', 'skills', 'quests', 'recipes',
   'item_stats', 'spawns', 'drops', 'warps', 'npc_roles', 'shop_items', 'teleports', 'trainers',
-  'recipe_ingredients', 'recipe_teachers', 'quest_givers', 'quest_steps', 'quest_step_needs', 'quest_rewards',
-  'quest_choices', 'quest_prereqs',
+  'recipe_ingredients', 'recipe_teachers', 'quest_givers', 'quest_choices', 'quest_options', 'quest_steps',
+  'quest_step_npcs', 'quest_step_needs', 'quest_rewards', 'quest_prereqs',
 ];
 const rows = new Map<string, { table: string; key: Record<string, unknown>; set: Record<string, unknown> }>();
 function put(table: string, key: Record<string, unknown>, set: Record<string, unknown> = {}) {
@@ -151,28 +151,75 @@ for (const r of d.recipes) {
   for (const t of r.teachers ?? []) put('recipe_teachers', { recipe: r.id, npc: npc(t.npc) }, { price: t.price });
 }
 
+// Quests. Rewards come from the recorder's reward groups: `step` is the step whose dialogue completes it and gives
+// them (-1: when accepting the quest, stored empty). AP, MP and honour count only when read
+// in the dialogue: measured, they mostly come from a level gained.
+const RESOURCES = ['xp', 'gold', 'ap', 'mp', 'honor'];
+const skillName = new Map<string, string>(d.skills.map((s: any) => [s.name.toLowerCase(), s.name]));
+const questReport: string[] = [];
+const choiceKind = (labels: string[]) => {
+  if (labels.some((l) => /r[ée]p[ée]ter/i.test(l))) return 'quiz';
+  const first = labels.map((l) => l.split(/\s+/)[0].toLowerCase());
+  return labels.length > 1 && first.every((w) => w === first[0]) ? 'pick' : 'path';
+};
 for (const q of d.quests) {
   const id = quest(q.name);
-  // A negative gain is gold paid during the quest, already recorded as a step cost.
-  const gain = (v?: number) => (v && v > 0 ? v : undefined);
-  put('quests', { id }, { xp: gain(q.gains?.xp), gold: gain(q.gains?.gold) });
+  const steps = q.steps ?? [];
+  const at = (s: number | null | undefined) => (s == null || s < 0 || !steps.length ? undefined : Math.min(s, steps.length - 1));
   for (const g of q.givers ?? []) put('quest_givers', { quest: id, npc: npc(g) });
-  for (const r of q.gains?.items ?? []) put('quest_rewards', { quest: id, kind: 'item', target: item(r.item) }, { quantity: r.qty });
-  (q.steps ?? []).forEach((s: any, step: number) => {
-    put('quest_steps', { quest: id, step }, { text: s.text, npc: s.npcs?.[0] ? npc(s.npcs[0]) : undefined });
+  steps.forEach((s: any, step: number) => {
+    const [main, ...others] = s.npcs ?? [];
+    put('quest_steps', { quest: id, step }, { text: s.text, npc: main ? npc(main) : undefined });
+    for (const n of others) put('quest_step_npcs', { quest: id, step, npc: npc(n) });
     for (const n of s.needs ?? []) put('quest_step_needs', { quest: id, step, kind: 'item', target: item(n.item) }, { quantity: n.qty });
+    for (const k of s.kills ?? []) {
+      if (d.monsters.some((m: any) => m.name === k.monster)) put('quest_step_needs', { quest: id, step, kind: 'mob', target: slug(k.monster) }, { quantity: k.qty });
+    }
     for (const c of s.costs ?? []) {
-      if (c.resource === 'gold') put('quest_step_needs', { quest: id, step, kind: 'gold', target: '' }, { quantity: c.qty });
+      if (RESOURCES.includes(c.resource)) put('quest_step_needs', { quest: id, step, kind: c.resource, target: '' }, { quantity: c.qty });
     }
   });
+
+  let reward = 0;
+  const give = (r: any, where: Record<string, unknown>, trusted = false) => {
+    if (!r) return;
+    for (const f of RESOURCES) {
+      const v = r.res?.[f] ?? r[f];
+      if (!(v > 0) || (!trusted && ['ap', 'mp', 'honor'].includes(f) && r.src?.[f] !== 'lu')) continue;
+      put('quest_rewards', { quest: id, reward: reward++ }, { kind: f, quantity: v, ...where });
+    }
+    for (const i of r.items ?? []) put('quest_rewards', { quest: id, reward: reward++ }, { kind: 'item', target: item(i.item), quantity: i.qty, ...where });
+    for (const o of r.other ?? []) {
+      const sk = /comp[ée]tence\s+(.+)$/i.exec(o);
+      const name = sk && skillName.get(sk[1].trim().toLowerCase());
+      if (name) put('quest_rewards', { quest: id, reward: reward++ }, { kind: 'skill', target: skill(name), ...where });
+      else questReport.push(`${q.name} : récompense non classée « ${o} »`);
+    }
+  };
+  // Gains typed by hand in the tool replace what was read for the fixed rewards.
+  if (q.manualGains) give(q.manualGains, {}, true);
   let choice = 0;
-  for (const g of q.groups ?? []) {
-    for (const b of g.branches ?? []) {
-      put('quest_choices', { quest: id, choice: choice++ }, { label: b.label, reward_class: listValue('classes', b.reward?.cls?.[0]) });
+  for (const g of q.rewardGroups ?? []) {
+    if (g.kind === 'fixed') {
+      if (!q.manualGains) give(g.reward, { step: at(g.step) });
+    } else if (g.kind === 'choice') {
+      const c = choice++;
+      const kind = choiceKind(g.branches.map((b: any) => b.label ?? ''));
+      put('quest_choices', { quest: id, choice: c }, { kind, step: at(g.step) });
+      g.branches.forEach((b: any, option: number) => {
+        put('quest_options', { quest: id, choice: c, option }, { label: b.label, correct: kind === 'quiz' ? !!b.reward : undefined });
+        give(b.reward, { step: at(g.step), choice: c, option });
+      });
+    } else if (g.kind === 'class') {
+      for (const b of g.branches) for (const cls of b.reward?.classes ?? []) give(b.reward, { step: at(g.step), class: listValue('classes', cls) });
     }
   }
-  for (const p of q.prereqs ?? []) put('quest_prereqs', { quest: id, required: quest(p.quest) }, { reason: p.reason });
-  for (const u of q.unlocks ?? []) put('quest_prereqs', { quest: quest(u), required: id });
+  for (const p of q.prereqs ?? []) put('quest_prereqs', { quest: id, required: quest(p.quest) }, { kind: 'requires', reason: p.reason });
+  for (const u of q.unlocks ?? []) put('quest_prereqs', { quest: quest(u), required: id }, { kind: 'requires' });
+}
+// Quests the game makes you choose between: taking one closes the others.
+for (const group of x.exclusive ?? []) {
+  for (const a of group) for (const b of group) if (a !== b) put('quest_prereqs', { quest: quest(a), required: quest(b) }, { kind: 'excludes' });
 }
 
 // ali-wiki: their values for mobs we have seen (same image), only where they agree with what we measured.
@@ -210,6 +257,7 @@ for (const o of ops) counts[o.table] = (counts[o.table] ?? 0) + 1;
 console.log(`${ops.length} rows`, counts);
 console.log(`ali-wiki: ${aliwiki.size} mobs completed`, [...aliwiki.values()].map((r) => `${r.key.id} ${JSON.stringify(r.set)}`));
 if (report.length) console.log('Écarts avec ali-wiki :\n  ' + report.join('\n  '));
+if (questReport.length) console.log('Quêtes :\n  ' + questReport.join('\n  '));
 if (dry) process.exit(0);
 
 async function send(source: string, all: any[]) {

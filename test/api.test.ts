@@ -149,8 +149,29 @@ describe('writing', () => {
     expect((await write(alice.token, [need('gold', 'fer')])).body.error).toMatch(/Must be empty/);
     expect((await write(alice.token, [need('item', '')])).body.error).toMatch(/Required when kind is item/);
     expect((await write(alice.token, [need('item', 'minerai-de-fer')])).body.error).toMatch(/Unknown row in items/);
-    const reward = await write(alice.token, [{ table: 'quest_rewards', key: { quest: '12', kind: 'class', target: 'Moine' } }]);
+    const reward = await write(alice.token, [{ table: 'quest_rewards', key: { quest: '12', reward: 0 }, set: { kind: 'class', target: 'Moine' } }]);
     expect(reward.status).toBe(200);
+  });
+
+  it('models choices, rewards by option and random rewards', async () => {
+    const r = await write(alice.token, [
+      { table: 'quests', key: { id: '26' }, set: { name: 'La vengeance de Golia', min_level: 20 } },
+      { table: 'quest_steps', key: { quest: '26', step: 0 }, set: { text: 'Trouver Golia' } },
+      { table: 'quest_choices', key: { quest: '26', choice: 0 }, set: { kind: 'pick', question: 'Quel coffre ?' } },
+      { table: 'quest_options', key: { quest: '26', choice: 0, option: 0 }, set: { label: 'Le coffre à l’épée' } },
+      { table: 'quest_options', key: { quest: '26', choice: 0, option: 1 }, set: { label: 'Le coffre aux énergies' } },
+      { table: 'quest_steps', key: { quest: '26', step: 1 }, set: { text: 'Rapporter le coffre', choice: 0, option: 1 } },
+      { table: 'quest_rewards', key: { quest: '26', reward: 0 }, set: { kind: 'xp', quantity: 7000, choice: 0, option: 1 } },
+      { table: 'quest_rewards', key: { quest: '26', reward: 1 }, set: { kind: 'xp', quantity: 5000, pool: 1 } },
+      { table: 'quest_rewards', key: { quest: '26', reward: 2 }, set: { kind: 'xp', quantity: 50000, pool: 1, step: 1 } },
+      { table: 'quest_prereqs', key: { quest: '26', required: '26' }, set: { kind: 'excludes' } },
+    ]);
+    expect(r.status).toBe(200);
+    const bad = (set: object) => write(alice.token, [{ table: 'quest_rewards', key: { quest: '26', reward: 9 }, set: { kind: 'xp', quantity: 1, ...set } }]);
+    expect((await bad({ choice: 0, option: 5 })).body.error).toMatch(/Unknown row in quest_options/);
+    expect((await bad({ step: 4 })).body.error).toMatch(/Unknown row in quest_steps/);
+    expect((await bad({ target: 'x' })).body.error).toMatch(/Must be empty/);
+    expect((await write(alice.token, [{ table: 'quest_choices', key: { quest: '26', choice: 1 }, set: { kind: 'vote' } }])).status).toBe(400);
   });
 
   it('keeps event and edition consistent', async () => {

@@ -1,5 +1,5 @@
 // Reads a snapshot of the alidhan-tools server database and keeps what the encyclopedia export leaves out:
-// game image paths, exact HP, game ids of skills and quests, measured respawn times. No player data.
+// game image paths, exact HP, game ids of skills and quests, measured respawn times, exclusive quests. No player data.
 // Usage: node scripts/extract-alidhan-tools.ts <alidhan.db> <out.json>
 import { DatabaseSync } from 'node:sqlite';
 import { writeFileSync } from 'node:fs';
@@ -43,5 +43,10 @@ for (const r of all('respawns')) {
   e.n++;
 }
 
-writeFileSync(out, JSON.stringify({ maps, mobs, npcs, items, skills, quests, respawn }, null, 1));
-console.log(Object.fromEntries(Object.entries({ maps, mobs, npcs, items, skills, quests, respawn }).map(([k, v]) => [k, Object.keys(v).length])));
+// Quests offered as a choice in one dialogue: taking one closes the others.
+const exclusive = [...new Set(all('dialogs').filter((d) => d.questChoices?.length > 1).map((d) => JSON.stringify([...d.questChoices].sort())))]
+  .map((s) => JSON.parse(s) as string[]);
+
+const extras = { maps, mobs, npcs, items, skills, quests, respawn, exclusive };
+writeFileSync(out, JSON.stringify(extras, null, 1));
+console.log(Object.fromEntries(Object.entries(extras).map(([k, v]) => [k, Object.keys(v).length])));
