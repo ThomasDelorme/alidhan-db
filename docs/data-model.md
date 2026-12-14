@@ -1,0 +1,193 @@
+# Base partagée Alidhan : proposition de modèle (v1)
+
+Brouillon de travail, à discuter entre alidhan-tools, ali-wiki et alidhan.aika.ovh.
+
+## La proposition
+
+Une base commune pour le **contenu du jeu** : cartes, monstres, PNJ, objets, compétences, quêtes.
+
+- Une base relationnelle (SQLite pour commencer, Postgres si on l'héberge ailleurs) derrière une petite API HTTP.
+- Lecture ouverte à tous, plus un export JSON complet et public.
+- Écriture avec un jeton personnel par contributeur.
+- Une interface d'administration web pour gérer toute la base.
+- Chaque fiche garde sa valeur actuelle ; chaque modification est gardée à part, pour pouvoir l'annuler.
+- Chaque outil garde son interface et se synchronise par l'API : « donne-moi tout depuis la modification N ».
+
+## Périmètre de la v1
+
+Dedans : cartes, monstres, PNJ, objets, compétences, quêtes, et les liens entre eux.
+
+Dehors : tout ce qui concerne un joueur (coups, stats de personnage, progression de quête, notes),
+et les taux de drop. Le lien « ce monstre lâche cet objet » est gardé, sans taux.
+
+Dehors aussi pour la v1, même si nos outils les relèvent déjà :
+- les prix de l'hôtel des ventes (fixés par les joueurs, ils changent tout le temps) ;
+- les dialogues des PNJ et leurs branches (gros volume, à ajouter dans une v2).
+
+Prendre une sortie de carte coûte toujours 15 PM : c'est une règle du jeu, pas une donnée par sortie.
+
+## Rôles
+
+| Rôle | Peut |
+|---|---|
+| Contributeur | Ajouter et modifier le contenu depuis son outil |
+| Admin | Tout ce que fait un contributeur, plus : l'interface d'administration, les événements et leurs dates, les mises à jour du jeu, l'annulation de modifications, la gestion des contributeurs |
+
+## Interface d'administration
+
+- Parcourir et chercher dans chaque table ; créer, modifier, supprimer n'importe quelle ligne.
+- Gérer les événements et leurs éditions, et les mises à jour du jeu (dates saisies à la main).
+- Voir l'historique d'une fiche ou d'un contributeur ; annuler une modification, ou tout ce qu'un contributeur a envoyé.
+- Créer, révoquer ou changer le rôle d'un contributeur.
+
+## Identifiants
+
+- Quand le jeu donne un identifiant, on le prend : cartes, PNJ, quêtes, compétences.
+- Sinon, un slug du nom français : monstres (`araignee-chasseuse-jaune`), objets.
+- Jamais un texte d'affichage comme `"Araignée chasseuse (jaune)"`.
+
+## Colonnes communes
+
+Sur chaque ligne de contenu et de lien :
+
+| Colonne | Sens |
+|---|---|
+| `source` | L'outil qui l'a envoyée |
+| `contributor` | Qui l'a envoyée |
+| `seen_at` | Date du relevé dans le jeu (la version du jeu s'en déduit, voir « Mises à jour du jeu ») |
+| `event` | Événement ou saison (vide = permanent) |
+| `edition` | Édition précise de l'événement (vide = toutes les éditions) |
+| `created_at`, `updated_at` | Dates |
+| `deleted` | Suppression douce : la ligne reste, marquée supprimée |
+
+## Listes de référence
+
+Petites listes gérées par les admins, pour que les trois outils emploient les mêmes valeurs.
+
+| Liste | Valeurs relevées aujourd'hui |
+|---|---|
+| `classes` | Archer, Moine, Magicien… |
+| `stats` | vitality, strength, accuracy, swiftness, magic, wisdom |
+| `item_categories` | gear, potion (consommable), object (ressource), questObject |
+| `slots` | HEAD, TORSO, LEGS, FEET, RIGHT_HAND, LEFT_HAND, BOTH_HANDS, OTHER |
+| `weapon_types` | MELEE, RANGED, MAGIC, et outils de récolte : MINING, SKINNING |
+| `rarities` | COMMON… (liste à compléter) |
+| `jobs` | BLACKSMITH, TAILOR, ALCHEMIST, TANNER, JEWELER, COOKER, GUNSMITH |
+| `job_grades` | DEBUTANT, APPRENTI… |
+| `skill_types` | attack, alteration, heal, passive, trap |
+| `danger_levels` | NORMAL, HARD, DEADLY |
+| `roles` | rôles de PNJ, voir plus bas |
+
+## Tables de contenu
+
+| Table | Clé | Champs principaux |
+|---|---|---|
+| `zones` | slug | nom (« Corridor de Far », « Gonk »…) |
+| `maps` | id du jeu | nom, zone, largeur, hauteur, image, zone d'XP réduite (oui/non) |
+| `map_variants` | carte + variante (`hiver`, `automne`…) | image, déclencheur : événement, quête, ou inconnu |
+| `mobs` | slug nom + variante | nom, variante, description, niveau, PV, dégâts, danger, or lâché, temps de réapparition, image |
+| `npcs` | type + id du jeu (`questNpc:53`) | nom, description, carte, x, y, `map_icon`, `portrait` |
+| `items` | slug du nom | voir ci-dessous |
+| `skills` | slug du nom (`boule-de-feu-2`) | nom, rang (I, II…), classe, type, description, coût en PA, coût en mana, recharge, portée, niveau minimum, image |
+| `quests` | id du jeu | nom, description, gains (XP, or) |
+| `recipes` | id du jeu | objet obtenu, quantité, métier, grade, niveau, coût en PA, durée |
+
+Les PNJ ont un id par type dans le jeu : `questNpc:53` et `merchant:53` sont deux PNJ différents.
+La clé garde donc le type. Si un même personnage a deux ids (marchand et donneur de quête), on les relie
+plutôt que de les fusionner (voir questions ouvertes).
+
+### Objets
+
+| Champ | Sens |
+|---|---|
+| `name`, `description`, `image` | |
+| `category` | équipement, consommable, ressource, objet de quête |
+| `slot` | emplacement, pour un équipement |
+| `weapon_type` | type d'arme ou d'outil |
+| `class` | classe qui peut le porter (vide = toutes) |
+| `level` | niveau requis |
+| `rarity` | rareté affichée par le jeu |
+| `weight` | poids |
+| `sell_price` | prix de revente à un marchand |
+| `effect` | pour un consommable : texte (« Rend 160 points de vie ») |
+
+Les bonus vont dans `item_stats` : une ligne par objet et par stat, seulement quand le bonus n'est pas nul.
+
+## Tables de liens
+
+Une ligne par lien : ajouter un lien n'écrase jamais celui d'un autre.
+
+| Table | Clé | Sens |
+|---|---|---|
+| `item_stats` | objet + stat | bonus que donne l'objet |
+| `spawns` | monstre + carte + x + y (+ variante de carte) | ce monstre a été vu sur cette case ; taille du groupe |
+| `drops` | monstre + objet | ce monstre peut lâcher cet objet ; `tier` facultatif (commun / rare / très rare) |
+| `warps` | carte + x + y (+ variante de carte) | carte et case où mène cette sortie ; niveau minimum |
+| `npc_roles` | PNJ + rôle | rôle pris dans `roles` |
+| `shop_items` | PNJ + objet | ce que vend un marchand, et son prix |
+| `teleports` | PNJ + carte d'arrivée | où envoie un téléporteur ; niveaux min et max ; coût en PM (ex. 30 PM pour le Transporteur d'Alidhan) |
+| `trainers` | PNJ + compétence | ce qu'enseigne un maître ; prix, niveau minimum |
+| `recipe_ingredients` | recette + objet | quantité |
+| `recipe_teachers` | recette + PNJ | prix pour l'apprendre |
+| `quest_givers` | quête + PNJ | qui donne la quête |
+| `quest_steps` | quête + n° d'étape | texte de l'étape, PNJ à voir |
+| `quest_step_needs` | étape + objet, monstre ou ressource | objets à apporter, monstres à tuer, or à payer ; quantité |
+| `quest_rewards` | quête + objet ou classe | objets gagnés (quantité) ; classe obtenue |
+| `quest_choices` | quête + n° de choix | une réponse qui change la suite ou la récompense (ex. : choisir sa classe) |
+| `quest_prereqs` | quête + quête requise | quête à finir avant ; raison (« rapporte Pierre précieuse ») |
+
+`roles` reprend les types de PNJ du jeu : `questNpc`, `merchant`, `guard`, `innkeeper`, `conveyor`
+(téléporteur), `craftsman`, `instructor`, `banker`, `arena`, `registrar`, `auctionNpc`, `specialNpc`,
+`blacksmith`. Un PNJ peut en avoir plusieurs.
+
+## Événements
+
+| Table | Clé | Champs principaux |
+|---|---|---|
+| `events` | slug (`noel`, `hiver`) | nom, type (`event` ou `season`) |
+| `event_editions` | slug (`noel-2026`) | événement, début, fin |
+
+- `event = noel`, sans édition : revient à chaque Noël (même PNJ, mêmes quêtes).
+- `event = noel`, `edition = noel-2027` : n'existe que cette année-là.
+- Dans le doute, on reste au niveau de l'événement ; un admin peut préciser l'édition plus tard.
+- Sur un lien, l'événement porte sur le lien : un monstre permanent qui lâche un objet seulement à Noël
+  a l'événement sur la ligne `drops`.
+- Les saisons sont des événements : une variante d'hiver pointe vers `hiver`.
+- Hors de ses dates, le contenu d'un événement est inactif, pas supprimé.
+- Un outil peut proposer l'événement en cours ; le contributeur confirme.
+
+## Mises à jour du jeu
+
+Le jeu n'affiche pas de numéro de version que nos outils sauraient lire. Les admins saisissent donc chaque
+mise à jour à la main :
+
+| Table | Clé | Champs principaux |
+|---|---|---|
+| `updates` | date | nom, notes, numéro de build (facultatif, si on en trouve un un jour) |
+
+La version d'une fiche se déduit de son `seen_at` : « vu après la mise à jour du 3 décembre ».
+
+## Synchronisation et conflits
+
+- Chaque modification reçoit un numéro croissant ; un outil demande tout ce qui suit son dernier numéro.
+- La base garde les modifications champ par champ : deux personnes qui changent deux champs différents ne se gênent pas.
+- Sur le même champ, la plus récente l'emporte ; l'ancienne valeur reste dans l'historique.
+- Une suppression est une modification comme une autre : elle se synchronise et s'annule.
+
+## Historique
+
+`changes` : numéro, table, clé, champ, ancienne valeur, nouvelle valeur, contributeur, date.
+
+## Questions ouvertes
+
+1. Variantes de monstres : une couleur = un monstre, ou un monstre avec des variantes ?
+2. Coordonnées : les trois outils ont-ils la même grille (origine, x, y) ?
+3. Version du jeu : le jeu expose-t-il un numéro de build quelque part (noms de scripts, réponses de l'API) ?
+4. Images : liens vers les images du jeu, ou copies ? À voir avec les développeurs du jeu.
+5. Hébergement : qui fait tourner la base ?
+6. Rôles de PNJ : lesquels les autres équipes distinguent-elles déjà ?
+7. Variantes de carte : même id du jeu avec une autre image, ou nouvel id ? À vérifier pendant l'hiver.
+8. Les monstres ont-ils aussi une petite et une grande image ?
+9. PNJ à plusieurs ids : un même personnage peut-il être `questNpc` et `merchant` à la fois ? Si oui, comment les relier ?
+10. Objets et monstres : le jeu a-t-il un id interne qu'on pourrait lire, plutôt qu'un slug du nom ?
+11. Temps de réapparition : une valeur fixe (comme ali-wiki : 60 s, 224 h) ou un intervalle mesuré (comme alidhan-tools) ?

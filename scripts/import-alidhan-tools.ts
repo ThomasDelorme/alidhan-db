@@ -1,0 +1,253 @@
+// Imports alidhan-tools data through the API: the encyclopedia export (wiki/build.mjs) for the structure and the
+// manual corrections, the extras (scripts/extract-alidhan-tools.ts) for images, exact HP and game ids.
+// With ali-wiki's mobs.json, adds their values for mobs we have seen, where they agree with our records.
+// Usage: DB_URL=https://… DB_TOKEN=adb_… node scripts/import-alidhan-tools.ts <data.json> <extras.json> [mobs.json] [--dry]
+// Runs again safely: existing values are never overwritten, only missing ones filled.
+import { readFileSync } from 'node:fs';
+
+const args = process.argv.slice(2);
+const dry = args.includes('--dry');
+const [file, extrasFile, aliwikiFile] = args.filter((a) => a !== '--dry');
+const url = process.env.DB_URL;
+const token = process.env.DB_TOKEN;
+if (!file || !extrasFile || (!dry && (!url || !token))) {
+  console.error('Usage: DB_URL=… DB_TOKEN=… node scripts/import-alidhan-tools.ts <data.json> <extras.json> [mobs.json] [--dry]');
+  process.exit(1);
+}
+const d = JSON.parse(readFileSync(file, 'utf8'));
+const x = JSON.parse(readFileSync(extrasFile, 'utf8'));
+
+const slug = (s: string) => s.replace(/œ/g, 'oe').replace(/Œ/g, 'Oe').replace(/æ/g, 'ae')
+  .normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const ROMAN: Record<string, number> = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6 };
+const event = (e?: string) => (e && /^Noël/.test(e) ? 'noel' : undefined);
+
+// One op per row; later calls for the same row add fields without overwriting set ones.
+const TABLE_ORDER = [
+  'lists', 'events', 'maps', 'items', 'mobs', 'npcs', 'skills', 'quests', 'recipes',
+  'item_stats', 'spawns', 'drops', 'warps', 'npc_roles', 'shop_items', 'teleports', 'trainers',
+  'recipe_ingredients', 'recipe_teachers', 'quest_givers', 'quest_steps', 'quest_step_needs', 'quest_rewards',
+  'quest_choices', 'quest_prereqs',
+];
+const rows = new Map<string, { table: string; key: Record<string, unknown>; set: Record<string, unknown> }>();
+function put(table: string, key: Record<string, unknown>, set: Record<string, unknown> = {}) {
+  const id = table + JSON.stringify(key);
+  const clean = Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined && v !== null && v !== ''));
+  const row = rows.get(id);
+  if (row) for (const [k, v] of Object.entries(clean)) row.set[k] ??= v;
+  else rows.set(id, { table, key, set: clean });
+}
+
+// Lists: values our data uses that the seed lacks.
+const listValue = (list: string, v?: string | null) => {
+  if (v) put('lists', { list, value: v });
+  return v ?? undefined;
+};
+put('events', { id: 'noel' }, { name: 'Noël', kind: 'event' });
+
+const mapName = new Map<string, string>();
+for (const m of d.maps) mapName.set(m.id, m.name);
+const map = (id: string, name?: string) => {
+  put('maps', { id: String(id) }, { name: mapName.get(String(id)) ?? name ?? `Carte ${id}` });
+  return String(id);
+};
+const item = (name: string, set: Record<string, unknown> = {}) => {
+  const id = slug(name);
+  put('items', { id }, { name, image: x.items[name], ...set });
+  return id;
+};
+const npc = (key: string) => {
+  put('npcs', { id: key }, { name: d.npcNames[key] ?? key, map_icon: x.npcs[key] });
+  return key;
+};
+// The game's id when our records have it, else a slug of the name.
+const skill = (name: string) => {
+  const id = x.skills[name]?.id ?? slug(name);
+  const rank = / (I|II|III|IV|V|VI)$/.exec(name);
+  put('skills', { id }, { name, rank: rank ? ROMAN[rank[1]] : undefined, image: x.skills[name]?.image });
+  return id;
+};
+const quest = (name: string) => {
+  const id = x.quests[name] ?? slug(name);
+  put('quests', { id }, { name });
+  return id;
+};
+
+/** Respawn in seconds when our measurements pin it down to a few seconds. */
+const TOLERANCE = 3000;
+const measuredRespawn = (name: string) => {
+  const r = x.respawn[name];
+  if (!r || r.hi == null || r.lo === 0 || Math.abs(r.hi - r.lo) > 2 * TOLERANCE) return undefined;
+  return Math.round((r.lo + r.hi) / 2000);
+};
+
+for (const m of d.maps) {
+  put('maps', { id: m.id }, {
+    name: m.name, width: m.w, height: m.h, reduced_xp: m.xpZone === 'REDUCED' ? true : undefined, image: x.maps[m.id],
+  });
+  for (const e of m.exits ?? []) {
+    put('warps', { map: m.id, x: e.at[0], y: e.at[1], variant: '' }, { to_map: map(e.toId, e.to), min_level: e.minLevel });
+  }
+}
+
+for (const i of d.items) {
+  const id = item(i.name, {
+    image: x.items[i.name], description: i.desc, category: listValue('item_categories', i.cat), slot: listValue('slots', i.slot),
+    weapon_type: listValue('weapon_types', i.type), class: listValue('classes', i.cls), level: i.level,
+    rarity: listValue('rarities', i.rarity), weight: i.weight, sell_price: i.sell, event: event(i.event),
+  });
+  for (const [stat, value] of Object.entries(i.stats ?? {})) {
+    if (value) put('item_stats', { item: id, stat: listValue('stats', stat) }, { value });
+  }
+  for (const s of i.sold ?? []) put('shop_items', { npc: npc(s.npc), item: id }, { price: s.price });
+}
+
+for (const m of d.monsters) {
+  const id = slug(m.name);
+  const e = x.mobs[m.name] ?? {};
+  put('mobs', { id }, {
+    name: m.name, description: m.desc, danger: listValue('danger_levels', m.danger), gold: m.gold,
+    image: e.image, hp: e.hp, level: e.level, respawn_seconds: measuredRespawn(m.name),
+  });
+  for (const l of m.locs ?? []) {
+    put('spawns', { mob: id, map: map(l.mapId, l.map), x: l.at[0], y: l.at[1], variant: '' }, { group_size: l.qty });
+  }
+  for (const l of m.loot ?? []) put('drops', { mob: id, item: item(l.item) }, { event: event(l.event) });
+}
+
+for (const n of d.npcs) {
+  const loc = n.locs?.[0];
+  put('npcs', { id: n.key }, {
+    name: n.name, description: n.desc, map: loc ? map(loc.mapId, loc.map) : undefined, x: loc?.at[0], y: loc?.at[1],
+    map_icon: x.npcs[n.key],
+  });
+  put('npc_roles', { npc: n.key, role: listValue('npc_roles', n.kind) });
+  for (const s of n.stock ?? []) {
+    put('shop_items', { npc: n.key, item: item(s.name, { level: s.level, rarity: listValue('rarities', s.rarity) }) }, { price: s.price });
+  }
+  for (const s of n.skills ?? []) put('trainers', { npc: n.key, skill: skill(s.name) }, { price: s.price, min_level: s.minLevel });
+  for (const t of n.destinations ?? []) {
+    put('teleports', { npc: n.key, to_map: map(t.mapId, t.map) }, { min_level: t.minLevel, max_level: t.maxLevel, mp_cost: t.mp });
+  }
+}
+
+for (const s of d.skills) {
+  const id = skill(s.name);
+  put('skills', { id }, {
+    class: listValue('classes', s.cls), type: listValue('skill_types', s.type), description: s.desc, ap_cost: s.ap,
+    mana_cost: s.mana, cooldown: s.cooldown, range: s.range, min_level: s.minLevel,
+  });
+  for (const t of s.taughtBy ?? []) put('trainers', { npc: npc(t.npc), skill: id }, { price: t.price, min_level: t.minLevel });
+}
+
+for (const r of d.recipes) {
+  // Recipes only seen in a teacher's list have no game id: job + result instead.
+  r.id = r.id.startsWith('npc:') ? slug(`${r.job} ${r.result}`) : r.id;
+  put('recipes', { id: r.id }, {
+    item: item(r.result), job: listValue('jobs', r.job), grade: listValue('job_grades', r.grade), level: r.level,
+    ap_cost: r.ap, duration: r.duration,
+  });
+  for (const g of r.ingredients ?? []) put('recipe_ingredients', { recipe: r.id, item: item(g.name) }, { quantity: g.qty });
+  for (const t of r.teachers ?? []) put('recipe_teachers', { recipe: r.id, npc: npc(t.npc) }, { price: t.price });
+}
+
+for (const q of d.quests) {
+  const id = quest(q.name);
+  // A negative gain is gold paid during the quest, already recorded as a step cost.
+  const gain = (v?: number) => (v && v > 0 ? v : undefined);
+  put('quests', { id }, { xp: gain(q.gains?.xp), gold: gain(q.gains?.gold) });
+  for (const g of q.givers ?? []) put('quest_givers', { quest: id, npc: npc(g) });
+  for (const r of q.gains?.items ?? []) put('quest_rewards', { quest: id, kind: 'item', target: item(r.item) }, { quantity: r.qty });
+  (q.steps ?? []).forEach((s: any, step: number) => {
+    put('quest_steps', { quest: id, step }, { text: s.text, npc: s.npcs?.[0] ? npc(s.npcs[0]) : undefined });
+    for (const n of s.needs ?? []) put('quest_step_needs', { quest: id, step, kind: 'item', target: item(n.item) }, { quantity: n.qty });
+    for (const c of s.costs ?? []) {
+      if (c.resource === 'gold') put('quest_step_needs', { quest: id, step, kind: 'gold', target: '' }, { quantity: c.qty });
+    }
+  });
+  let choice = 0;
+  for (const g of q.groups ?? []) {
+    for (const b of g.branches ?? []) {
+      put('quest_choices', { quest: id, choice: choice++ }, { label: b.label, reward_class: listValue('classes', b.reward?.cls?.[0]) });
+    }
+  }
+  for (const p of q.prereqs ?? []) put('quest_prereqs', { quest: id, required: quest(p.quest) }, { reason: p.reason });
+  for (const u of q.unlocks ?? []) put('quest_prereqs', { quest: quest(u), required: id });
+}
+
+// ali-wiki: their values for mobs we have seen (same image), only where they agree with what we measured.
+const aliwiki: typeof rows = new Map();
+const report: string[] = [];
+if (aliwikiFile) {
+  const byImage = new Map<string, any>();
+  for (const [name, e] of Object.entries<any>(x.mobs)) if (e.image) byImage.set(e.image, { name, ...e });
+  for (const a of JSON.parse(readFileSync(aliwikiFile, 'utf8'))) {
+    const ours = byImage.get(a.i);
+    if (!ours || !rows.has('mobs' + JSON.stringify({ id: slug(ours.name) }))) continue;
+    const id = slug(ours.name);
+    const set: Record<string, unknown> = {};
+    if (typeof a.hp === 'number' && a.hp > 0) {
+      if (ours.hp == null) set.hp = a.hp;
+      else if (ours.hp !== a.hp) report.push(`${ours.name} : PV ${a.hp} chez ali-wiki, ${ours.hp} relevés : gardé ${ours.hp}`);
+    }
+    const r = typeof a.r === 'number' ? a.r : typeof a.r === 'string' && /^\d+h$/.test(a.r) ? Number(a.r.slice(0, -1)) * 3600 : null;
+    if (r) {
+      const m = x.respawn[ours.name];
+      const agrees = !m || (r * 1000 >= m.lo - TOLERANCE && (m.hi == null || r * 1000 <= m.hi + TOLERANCE));
+      if (!agrees) report.push(`${ours.name} : réapparition ${r} s chez ali-wiki, mesurée entre ${Math.round(m.lo / 1000)} et ${Math.round(m.hi / 1000)} s : écartée`);
+      else if (measuredRespawn(ours.name) == null) set.respawn_seconds = r;
+    }
+    if (Object.keys(set).length) aliwiki.set('mobs' + id, { table: 'mobs', key: { id }, set });
+  }
+}
+
+const ordered = (m: typeof rows) => [...m.values()]
+  .sort((a, b) => TABLE_ORDER.indexOf(a.table) - TABLE_ORDER.indexOf(b.table))
+  .map((r) => (Object.keys(r.set).length ? r : { table: r.table, key: r.key }));
+const ops = ordered(rows);
+const counts: Record<string, number> = {};
+for (const o of ops) counts[o.table] = (counts[o.table] ?? 0) + 1;
+console.log(`${ops.length} rows`, counts);
+console.log(`ali-wiki: ${aliwiki.size} mobs completed`, [...aliwiki.values()].map((r) => `${r.key.id} ${JSON.stringify(r.set)}`));
+if (report.length) console.log('Écarts avec ali-wiki :\n  ' + report.join('\n  '));
+if (dry) process.exit(0);
+
+async function send(source: string, all: any[]) {
+  // Rows that already exist only get their missing fields filled: the import never overwrites a correction.
+  const live = ((await (await fetch(`${url}/v1/dump`)).json()) as any).tables as Record<string, Record<string, unknown>[]>;
+  const schema: any = await (await fetch(`${url}/v1/schema`)).json();
+  const existing = new Map<string, Record<string, unknown>>();
+  for (const [t, list] of Object.entries(live)) {
+    for (const row of list) existing.set(t + JSON.stringify(Object.fromEntries(schema.tables[t].key.map((k: string) => [k, row[k]]))), row);
+  }
+  const todo = all.flatMap((o: any) => {
+    const row = existing.get(o.table + JSON.stringify(o.key));
+    if (!row) return [o];
+    const set = Object.fromEntries(Object.entries(o.set ?? {}).filter(([k]) => row[k] === null || row[k] === undefined));
+    return Object.keys(set).length ? [{ ...o, set }] : [];
+  });
+  console.log(`${source}: ${todo.length} rows to write`);
+  for (let i = 0; i < todo.length; i += 200) {
+    const chunk = todo.slice(i, i + 200);
+    for (;;) {
+      const r = await fetch(`${url}/v1/changes`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ source, ops: chunk }),
+      });
+      const body: any = await r.json();
+      if (r.status === 429) {
+        await new Promise((ok) => setTimeout(ok, 61_000));
+        continue;
+      }
+      if (!r.ok) {
+        console.error('Refused:', body, body.op !== undefined ? JSON.stringify(chunk[body.op]) : '');
+        process.exit(1);
+      }
+      console.log(`  ${Math.min(i + 200, todo.length)}/${todo.length}: ${body.changes} changes, seq ${body.seq}`);
+      break;
+    }
+  }
+}
+await send('alidhan-tools', ops);
+if (aliwiki.size) await send('ali-wiki', ordered(aliwiki));

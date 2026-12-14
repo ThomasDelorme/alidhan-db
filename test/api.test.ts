@@ -1,0 +1,272 @@
+import { env } from 'cloudflare:test';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { admin, call, contributor, reset, write } from './helpers';
+
+let root: string;
+let alice: { id: number; token: string };
+let bob: { id: number; token: string };
+
+beforeEach(async () => {
+  await reset();
+  root = await admin();
+  alice = await contributor(root);
+  bob = await contributor(root);
+});
+
+const mob = (id: string, set: Record<string, unknown> = {}) => ({ table: 'mobs', key: { id }, set: { name: 'Ent', ...set } });
+const map = (id: string) => ({ table: 'maps', key: { id }, set: { name: `Carte ${id}`, width: 25, height: 16 } });
+const row = (table: string, where: string, ...args: unknown[]) =>
+  env.DB.prepare(`SELECT * FROM ${table} WHERE ${where}`).bind(...args).first<Record<string, any>>();
+
+describe('reading', () => {
+  it('serves health and schema without a token', async () => {
+    expect((await call('GET', '/v1/health')).body).toEqual({ ok: true });
+    const schema = (await call('GET', '/v1/schema')).body;
+    expect(schema.tables.mobs.key).toEqual(['id']);
+    expect(schema.tables.spawns.fields.variant.type).toBe('text');
+  });
+
+  it('pages sync across tables in seq order, deleted rows included', async () => {
+    await write(alice.token, [map('43'), mob('ent'), mob('loup', { name: 'Loup' })]);
+    await write(alice.token, [{ table: 'mobs', key: { id: 'loup' }, delete: true }]);
+    const start = (await env.DB.prepare('SELECT max(seq) AS s FROM changes WHERE contributor IS NULL').first<{ s: number }>())!.s;
+    const p1 = (await call('GET', `/v1/sync?since=${start}&limit=2`)).body;
+    expect(p1.more).toBe(true);
+    const p2 = (await call('GET', `/v1/sync?since=${p1.next}&limit=2`)).body;
+    expect(p2.more).toBe(false);
+    const seen = [...Object.values(p1.tables), ...Object.values(p2.tables)].flat() as any[];
+    expect(seen.map((r) => r.id).sort()).toEqual(['43', 'ent', 'loup']);
+    expect(seen.find((r) => r.id === 'loup').deleted).toBe(1);
+  });
+
+  it('dump leaves out deleted rows and answers 304 when nothing changed', async () => {
+    await write(alice.token, [mob('ent'), mob('loup', { name: 'Loup' })]);
+    await write(alice.token, [{ table: 'mobs', key: { id: 'loup' }, delete: true }]);
+    const first = await call('GET', '/v1/dump');
+    expect(first.body.tables.mobs.map((m: any) => m.id)).toEqual(['ent']);
+    const again = await call('GET', '/v1/dump', { headers: { 'if-none-match': first.headers.get('etag')! } });
+    expect(again.status).toBe(304);
+  });
+
+  it('tells a contributor who they are, and lists contributors and recent changes', async () => {
+    expect((await call('GET', '/v1/me', { token: alice.token })).body).toMatchObject({ id: alice.id, role: 'contributor' });
+    const names = (await call('GET', '/v1/contributors', { token: alice.token })).body.contributors;
+    expect(names.map((c: any) => c.id)).toContain(bob.id);
+    await write(alice.token, [mob('ent'), mob('loup', { name: 'Loup' })]);
+    const recent = (await call('GET', '/v1/history?recent=1&limit=2', { token: bob.token })).body.changes;
+    expect(recent).toHaveLength(2);
+    expect(recent[0].seq).toBeGreaterThan(recent[1].seq);
+    const older = (await call('GET', `/v1/history?recent=1&limit=1&before=${recent[1].seq}`, { token: bob.token })).body.changes;
+    expect(older[0].seq).toBeLessThan(recent[1].seq);
+  });
+
+  it('history needs a token', async () => {
+    expect((await call('GET', '/v1/history?table=mobs&key=["ent"]')).status).toBe(401);
+  });
+});
+
+describe('writing', () => {
+  it('needs a valid token and a known source', async () => {
+    expect((await call('POST', '/v1/changes', { body: { source: 'ali-wiki', ops: [mob('ent')] } })).status).toBe(401);
+    expect((await write('adb_' + 'x'.repeat(43), [mob('ent')])).status).toBe(401);
+    const r = await write(alice.token, [mob('ent')], 'unknown-tool');
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/Unknown source/);
+  });
+
+  it('creates a row and logs the creation and each field', async () => {
+    const r = await write(alice.token, [mob('ent', { level: 12, seen_at: '2026-12-10T10:00:00Z' })]);
+    expect(r.status).toBe(200);
+    expect(r.body.changes).toBe(3);
+    const m = await row('mobs', 'id = ?', 'ent');
+    expect(m).toMatchObject({ name: 'Ent', level: 12, created_by: alice.id, source: 'alidhan-tools', seen_at: '2026-12-10T10:00:00.000Z' });
+    const h = (await call('GET', '/v1/history?table=mobs&key=["ent"]', { token: bob.token })).body.changes;
+    expect(h.map((c: any) => c.field).sort()).toEqual(['*', 'level', 'name']);
+  });
+
+  it('keeps both edits when two people change different fields, and the latest on the same field', async () => {
+    await write(alice.token, [mob('ent', { level: 1 })]);
+    await write(alice.token, [{ table: 'mobs', key: { id: 'ent' }, set: { level: 5 } }]);
+    await write(bob.token, [{ table: 'mobs', key: { id: 'ent' }, set: { hp: 300 } }], 'ali-wiki');
+    await write(bob.token, [{ table: 'mobs', key: { id: 'ent' }, set: { level: 6 } }], 'ali-wiki');
+    expect(await row('mobs', 'id = ?', 'ent')).toMatchObject({ level: 6, hp: 300, contributor: bob.id, source: 'ali-wiki' });
+    const levels = await env.DB.prepare("SELECT old, new FROM changes WHERE tbl = 'mobs' AND field = 'level' ORDER BY seq").all();
+    expect(levels.results).toEqual([{ old: null, new: 1 }, { old: 1, new: 5 }, { old: 5, new: 6 }]);
+  });
+
+  it('logs nothing and keeps seq when a write changes nothing', async () => {
+    await write(alice.token, [mob('ent', { level: 1 })]);
+    const before = await row('mobs', 'id = ?', 'ent');
+    const r = await write(bob.token, [{ table: 'mobs', key: { id: 'ent' }, set: { level: 1, name: 'Ent' } }]);
+    expect(r.body.changes).toBe(0);
+    expect((await row('mobs', 'id = ?', 'ent'))!.seq).toBe(before!.seq);
+  });
+
+  it('applies nothing when one op of the request is invalid', async () => {
+    const r = await write(alice.token, [mob('ent'), mob('loup', { level: -1 })]);
+    expect(r.status).toBe(400);
+    expect(r.body).toMatchObject({ op: 1, field: 'level' });
+    expect(await row('mobs', 'id = ?', 'ent')).toBeNull();
+  });
+
+  it.each([
+    [mob('Ent'), 'id'],
+    [mob('ent', { colour: 'red' }), 'colour'],
+    [mob('ent', { level: '12' }), 'level'],
+    [mob('ent', { name: 'a\nb' }), 'name'],
+    [mob('ent', { danger: 'APOCALYPTIC' }), 'danger'],
+    [mob('ent', { seen_at: 'yesterday' }), 'seen_at'],
+    [{ table: 'mobs', key: { id: 'ent' }, set: { level: 3 } }, 'name'],
+    [{ table: 'npcs', key: { id: '53' }, set: { name: 'Frère Thénos' } }, 'id'],
+  ])('rejects invalid values (%#)', async (op, field) => {
+    const r = await write(alice.token, [op]);
+    expect(r.status).toBe(400);
+    expect(r.body.field).toBe(field);
+  });
+
+  it('checks references, accepting rows created earlier in the same request', async () => {
+    const missing = await write(alice.token, [{ table: 'spawns', key: { mob: 'ent', map: '43', x: 1, y: 2, variant: '' } }]);
+    expect(missing.status).toBe(400);
+    expect(missing.body.error).toMatch(/Unknown row in mobs/);
+    const ok = await write(alice.token, [mob('ent'), map('43'), { table: 'spawns', key: { mob: 'ent', map: '43', x: 1, y: 2, variant: '' }, set: { group_size: 3 } }]);
+    expect(ok.status).toBe(200);
+  });
+
+  it('checks composite references, except for an empty map variant', async () => {
+    await write(alice.token, [mob('ent'), map('43')]);
+    const spawn = (variant: string) => ({ table: 'spawns', key: { mob: 'ent', map: '43', x: 0, y: 0, variant } });
+    expect((await write(alice.token, [spawn('hiver')])).body.error).toMatch(/Unknown row in map_variants: 43, hiver/);
+    expect((await write(alice.token, [{ table: 'map_variants', key: { map: '43', variant: 'hiver' } }, spawn('hiver')])).status).toBe(200);
+  });
+
+  it('resolves references whose table depends on another field', async () => {
+    await write(alice.token, [
+      { table: 'quests', key: { id: '12' }, set: { name: 'Pénurie de fer' } },
+      { table: 'quest_steps', key: { quest: '12', step: 0 }, set: { text: 'Apporter du fer' } },
+    ]);
+    const need = (kind: string, target: string) => ({ table: 'quest_step_needs', key: { quest: '12', step: 0, kind, target }, set: { quantity: 5 } });
+    expect((await write(alice.token, [need('gold', '')])).status).toBe(200);
+    expect((await write(alice.token, [need('gold', 'fer')])).body.error).toMatch(/Must be empty/);
+    expect((await write(alice.token, [need('item', '')])).body.error).toMatch(/Required when kind is item/);
+    expect((await write(alice.token, [need('item', 'minerai-de-fer')])).body.error).toMatch(/Unknown row in items/);
+    const reward = await write(alice.token, [{ table: 'quest_rewards', key: { quest: '12', kind: 'class', target: 'Moine' } }]);
+    expect(reward.status).toBe(200);
+  });
+
+  it('keeps event and edition consistent', async () => {
+    await write(root, [
+      { table: 'events', key: { id: 'noel' }, set: { name: 'Noël', kind: 'event' } },
+      { table: 'events', key: { id: 'hiver' }, set: { name: 'Hiver', kind: 'season' } },
+      { table: 'event_editions', key: { id: 'noel-2026' }, set: { event: 'noel', start: '2026-12-01', end: '2027-01-05' } },
+    ]);
+    expect((await write(alice.token, [mob('ent', { event: 'noel', edition: 'noel-2026' })])).status).toBe(200);
+    const r = await write(alice.token, [mob('loup', { event: 'hiver', edition: 'noel-2026' })]);
+    expect(r.body).toMatchObject({ field: 'edition', error: 'Edition noel-2026 belongs to event noel' });
+  });
+
+  it('reserves admin tables to admins', async () => {
+    const r = await write(alice.token, [{ table: 'events', key: { id: 'noel' }, set: { name: 'Noël', kind: 'event' } }]);
+    expect(r.status).toBe(403);
+    expect((await write(alice.token, [{ table: 'lists', key: { list: 'classes', value: 'Voleur' } }])).status).toBe(403);
+  });
+});
+
+describe('deleting', () => {
+  it('lets the creator or an admin delete and restore a row, nobody else', async () => {
+    await write(alice.token, [mob('ent'), mob('loup', { name: 'Loup' })]);
+    expect((await write(bob.token, [{ table: 'mobs', key: { id: 'ent' }, delete: true }])).status).toBe(403);
+    expect((await write(alice.token, [{ table: 'mobs', key: { id: 'ent' }, delete: true }])).status).toBe(200);
+    expect((await write(root, [{ table: 'mobs', key: { id: 'loup' }, delete: true }])).status).toBe(200);
+    expect((await write(bob.token, [{ table: 'mobs', key: { id: 'loup' }, set: { level: 2 } }])).body.error).toMatch(/restore/);
+    expect((await write(alice.token, [{ table: 'mobs', key: { id: 'ent' }, set: { deleted: false, level: 2 } }])).status).toBe(200);
+    expect(await row('mobs', 'id = ?', 'ent')).toMatchObject({ deleted: 0, level: 2 });
+  });
+
+  it('refuses references to deleted rows', async () => {
+    await write(alice.token, [mob('ent'), map('43')]);
+    await write(alice.token, [{ table: 'mobs', key: { id: 'ent' }, delete: true }]);
+    const r = await write(alice.token, [{ table: 'spawns', key: { mob: 'ent', map: '43', x: 0, y: 0, variant: '' } }]);
+    expect(r.body.error).toMatch(/Unknown row in mobs: ent/);
+  });
+
+  it('limits writes per contributor', async () => {
+    const statuses = [];
+    for (let i = 0; i < 31; i++) statuses.push((await write(alice.token, [mob('ent', { level: i })])).status);
+    expect(statuses.slice(0, 30).every((s) => s === 200)).toBe(true);
+    expect(statuses[30]).toBe(429);
+  });
+});
+
+describe('admin', () => {
+  it('rotates and revokes tokens', async () => {
+    expect((await call('POST', `/v1/admin/contributors/${alice.id}/token`, { token: alice.token })).status).toBe(403);
+    const rotated = (await call('POST', `/v1/admin/contributors/${alice.id}/token`, { token: root })).body.token;
+    expect((await write(alice.token, [mob('ent')])).status).toBe(401);
+    expect((await write(rotated, [mob('ent')])).status).toBe(200);
+    await call('POST', `/v1/admin/contributors/${alice.id}/revoke`, { token: root });
+    expect((await write(rotated, [mob('loup')])).status).toBe(401);
+    const list = (await call('GET', '/v1/admin/contributors', { token: root })).body.contributors;
+    expect(list.find((c: any) => c.id === alice.id)).toMatchObject({ change_count: 2 });
+  });
+
+  it('refuses duplicate names', async () => {
+    expect((await call('POST', '/v1/admin/contributors', { token: root, body: { name: 'dup' } })).status).toBe(201);
+    expect((await call('POST', '/v1/admin/contributors', { token: root, body: { name: 'dup' } })).status).toBe(409);
+  });
+
+  it('undoes one change', async () => {
+    await write(alice.token, [mob('ent', { level: 1 })]);
+    await write(bob.token, [{ table: 'mobs', key: { id: 'ent' }, set: { level: 99 } }]);
+    const { seq } = (await env.DB.prepare("SELECT seq FROM changes WHERE field = 'level' AND new = 99").first<{ seq: number }>())!;
+    const r = await call('POST', '/v1/admin/undo', { token: root, body: { seq } });
+    expect(r.body).toMatchObject({ ok: true, reverted: 1, skipped: [] });
+    expect((await row('mobs', 'id = ?', 'ent'))!.level).toBe(1);
+  });
+
+  it('undoes everything a contributor sent, except what others changed since', async () => {
+    await write(alice.token, [mob('ent', { level: 1 }), map('43')]);
+    await write(bob.token, [
+      mob('troll', { name: 'Troll' }),
+      { table: 'mobs', key: { id: 'ent' }, set: { level: 50, hp: 10 } },
+      { table: 'maps', key: { id: '43' }, set: { width: 99 } },
+    ]);
+    await write(alice.token, [{ table: 'maps', key: { id: '43' }, set: { width: 30 } }]);
+    const r = await call('POST', '/v1/admin/undo', { token: root, body: { contributor: bob.id } });
+    expect(r.body.skipped).toEqual([expect.objectContaining({ reason: 'changed since' })]);
+    expect(await row('mobs', 'id = ?', 'troll')).toMatchObject({ deleted: 1 });
+    expect(await row('mobs', 'id = ?', 'ent')).toMatchObject({ level: 1, hp: null });
+    expect((await row('maps', 'id = ?', '43'))!.width).toBe(30);
+  });
+});
+
+describe('images', () => {
+  it('serves copies from R2 and refuses odd paths', async () => {
+    await env.IMAGES.put('monsters/ent.png', new Uint8Array([137, 80, 78, 71]), { httpMetadata: { contentType: 'image/png' } });
+    const { exports } = await import('cloudflare:workers');
+    const ok = await (exports as any).default.fetch('https://db.test/img/monsters/ent.png');
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('content-type')).toBe('image/png');
+    expect((await (exports as any).default.fetch('https://db.test/img/monsters/absent.png')).status).toBe(404);
+    expect((await (exports as any).default.fetch('https://db.test/img/..%2Fsecret.png')).status).toBe(404);
+  });
+
+  it('reserves copying to admins and checks the paths', async () => {
+    expect((await call('POST', '/v1/admin/images/copy', { token: alice.token, body: { paths: ['monsters/ent.png'] } })).status).toBe(403);
+    expect((await call('POST', '/v1/admin/images/copy', { token: root, body: { paths: ['../x.png'] } })).status).toBe(400);
+    const r = await call('POST', '/v1/admin/images/copy', { token: root, body: { paths: ['monsters/ent.png'] } });
+    expect(r.body).toMatchObject({ present: ['monsters/ent.png'], copied: [], failed: [] });
+    const s = await call('POST', '/v1/admin/images/status', { token: root, body: { paths: ['monsters/ent.png', 'items/x.png'] } });
+    expect(s.body).toMatchObject({ enabled: true, present: ['monsters/ent.png'], used_bytes: 4, objects: 1 });
+  });
+});
+
+it('refuses copies past the quota', async () => {
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(new Uint8Array(600_000), { headers: { 'content-type': 'image/png' } }));
+  const quotaEnv = { ...env, IMAGE_QUOTA_MB: '1' };
+  const { copyImages } = await import('../src/images');
+  const r: any = await (await copyImages(quotaEnv as any, { paths: ['a/one.png', 'a/two.png'] })).json();
+  fetchMock.mockRestore();
+  expect(r.copied).toHaveLength(1);
+  expect(r.failed[0].error).toMatch(/quota/);
+  expect(r.used_bytes).toBeLessThanOrEqual(1_000_000);
+});

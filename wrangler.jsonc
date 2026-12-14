@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "alidhan-db",
+  "account_id": "af28e49ec6dcd94161038204b617d0df",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  // The admin interface: static files served before the Worker, under /admin.
+  "assets": { "directory": "./public", "html_handling": "auto-trailing-slash", "not_found_handling": "none" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "alidhan-db",
+      "database_id": "a58b8bd6-ff04-4d7e-a0b5-3c8bb293722b",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Copies of the game's images. Only the Worker writes there, within IMAGE_QUOTA_MB (R2 is free up to 10 GB).
+  "r2_buckets": [{ "binding": "IMAGES", "bucket_name": "alidhan-images" }],
+  "vars": { "IMAGE_QUOTA_MB": "1000" },
+  // Writes per contributor and per minute.
+  "ratelimits": [{ "name": "WRITES", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } }]
+}

@@ -1,0 +1,20 @@
+{
+  "name": "alidhan-shared-db",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --ip 0.0.0.0",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "gen:sql": "node scripts/gen-sql.ts",
+    "create-admin": "node scripts/create-admin.ts",
+    "deploy": "wrangler d1 migrations apply alidhan-db --remote && wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "@cloudflare/workers-types": "^5.20261211.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
+  }
+}

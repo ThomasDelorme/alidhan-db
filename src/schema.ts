@@ -1,0 +1,249 @@
+// Single source of truth for the tables: validation, the SQL migration and GET /v1/schema derive from it.
+
+export type FieldType = 'text' | 'longtext' | 'int' | 'bool' | 'date' | 'datetime';
+
+export interface Field {
+  type: FieldType;
+  required?: boolean;
+  /** Key of a row in another table (single-column key). */
+  ref?: string;
+  /** Value of an admin-managed list (table `lists`). */
+  list?: string;
+  /** Fixed values, defined here rather than by admins. */
+  enum?: readonly string[];
+  /** The referenced table depends on another field's value; `''` = no reference. */
+  refBy?: { field: string; tables: Record<string, string> };
+  pattern?: RegExp;
+  min?: number;
+}
+
+/** A composite reference: `cols` maps local fields to the parent's key fields. */
+export interface Parent {
+  table: string;
+  cols: Record<string, string>;
+  /** Skip the check when this local field is `''`. */
+  unlessEmpty?: string;
+}
+
+export interface Table {
+  key: string[];
+  fields: Record<string, Field>;
+  /** Who may write: content is open to contributors, the rest to admins. */
+  write: 'contributor' | 'admin';
+  /** Content rows also carry source, seen_at, event and edition. */
+  content: boolean;
+  parents?: Parent[];
+}
+
+const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const GAME_ID = /^[A-Za-z0-9_-]+$/;
+const NPC_ID = /^[A-Za-z]+:[0-9]+$/;
+
+const slug = (extra: Partial<Field> = {}): Field => ({ type: 'text', pattern: SLUG, ...extra });
+const gameId = (extra: Partial<Field> = {}): Field => ({ type: 'text', pattern: GAME_ID, ...extra });
+const text = (extra: Partial<Field> = {}): Field => ({ type: 'text', ...extra });
+const long = (): Field => ({ type: 'longtext' });
+const int = (extra: Partial<Field> = {}): Field => ({ type: 'int', ...extra });
+const nat = (extra: Partial<Field> = {}): Field => ({ type: 'int', min: 0, ...extra });
+const ref = (table: string, extra: Partial<Field> = {}): Field => ({ type: 'text', ref: table, ...extra });
+const list = (name: string, extra: Partial<Field> = {}): Field => ({ type: 'text', list: name, ...extra });
+
+export const LISTS = [
+  'classes', 'stats', 'item_categories', 'slots', 'weapon_types', 'rarities', 'jobs', 'job_grades',
+  'skill_types', 'danger_levels', 'npc_roles', 'drop_tiers', 'sources',
+] as const;
+
+export const TABLES: Record<string, Table> = {
+  // Admin data
+  lists: {
+    key: ['list', 'value'], write: 'admin', content: false,
+    fields: { list: { type: 'text', enum: LISTS }, value: text({ pattern: /^[\p{L}\p{N}_-]+$/u }), label: text() },
+  },
+  events: {
+    key: ['id'], write: 'admin', content: false,
+    fields: { id: slug(), name: text({ required: true }), kind: { type: 'text', enum: ['event', 'season'], required: true } },
+  },
+  event_editions: {
+    key: ['id'], write: 'admin', content: false,
+    fields: { id: slug(), event: ref('events', { required: true }), start: { type: 'date', required: true }, end: { type: 'date' } },
+  },
+  updates: {
+    key: ['date'], write: 'admin', content: false,
+    fields: { date: { type: 'date' }, name: text({ required: true }), notes: long(), build: text() },
+  },
+
+  // Content
+  zones: {
+    key: ['id'], write: 'contributor', content: true,
+    fields: { id: slug(), name: text({ required: true }) },
+  },
+  maps: {
+    key: ['id'], write: 'contributor', content: true,
+    fields: {
+      id: gameId(), name: text({ required: true }), zone: ref('zones'), width: nat(), height: nat(),
+      image: text(), reduced_xp: { type: 'bool' },
+    },
+  },
+  map_variants: {
+    key: ['map', 'variant'], write: 'contributor', content: true,
+    fields: { map: ref('maps'), variant: slug(), image: text(), trigger_quest: ref('quests') },
+  },
+  mobs: {
+    key: ['id'], write: 'contributor', content: true,
+    fields: {
+      id: slug(), name: text({ required: true }), variant: text(), description: long(), level: nat(), hp: nat(),
+      damage: text(), danger: list('danger_levels'), gold: nat(), respawn_seconds: nat(), image: text(),
+    },
+  },
+  npcs: {
+    key: ['id'], write: 'contributor', content: true,
+    fields: {
+      id: text({ pattern: NPC_ID }), name: text({ required: true }), description: long(), map: ref('maps'),
+      x: nat(), y: nat(), map_icon: text(), portrait: text(),
+    },
+  },
+  items: {
+    key: ['id'], write: 'contributor', content: true,
+    fields: {
+      id: slug(), name: text({ required: true }), description: long(), image: text(), category: list('item_categories'),
+      slot: list('slots'), weapon_type: list('weapon_types'), class: list('classes'), level: nat(), rarity: list('rarities'),
+      weight: nat(), sell_price: nat(), effect: text(),
+    },
+  },
+  skills: {
+    key: ['id'], write: 'contributor', content: true,
+    fields: {
+      id: slug(), name: text({ required: true }), rank: nat(), class: list('classes'), type: list('skill_types'),
+      description: long(), ap_cost: nat(), mana_cost: nat(), cooldown: nat(), range: nat(), min_level: nat(), image: text(),
+    },
+  },
+  quests: {
+    key: ['id'], write: 'contributor', content: true,
+    fields: { id: gameId(), name: text({ required: true }), description: long(), xp: nat(), gold: nat() },
+  },
+  recipes: {
+    key: ['id'], write: 'contributor', content: true,
+    fields: {
+      id: gameId(), item: ref('items', { required: true }), quantity: nat(), job: list('jobs'), grade: list('job_grades'),
+      level: nat(), ap_cost: nat(), duration: nat(),
+    },
+  },
+
+  // Links
+  item_stats: {
+    key: ['item', 'stat'], write: 'contributor', content: true,
+    fields: { item: ref('items'), stat: list('stats'), value: int({ required: true }) },
+  },
+  spawns: {
+    key: ['mob', 'map', 'x', 'y', 'variant'], write: 'contributor', content: true,
+    fields: { mob: ref('mobs'), map: ref('maps'), x: nat(), y: nat(), variant: text(), group_size: nat() },
+    parents: [{ table: 'map_variants', cols: { map: 'map', variant: 'variant' }, unlessEmpty: 'variant' }],
+  },
+  drops: {
+    key: ['mob', 'item'], write: 'contributor', content: true,
+    fields: { mob: ref('mobs'), item: ref('items'), tier: list('drop_tiers') },
+  },
+  warps: {
+    key: ['map', 'x', 'y', 'variant'], write: 'contributor', content: true,
+    fields: {
+      map: ref('maps'), x: nat(), y: nat(), variant: text(), to_map: ref('maps', { required: true }),
+      to_x: nat(), to_y: nat(), min_level: nat(),
+    },
+    parents: [{ table: 'map_variants', cols: { map: 'map', variant: 'variant' }, unlessEmpty: 'variant' }],
+  },
+  npc_roles: {
+    key: ['npc', 'role'], write: 'contributor', content: true,
+    fields: { npc: ref('npcs'), role: list('npc_roles') },
+  },
+  shop_items: {
+    key: ['npc', 'item'], write: 'contributor', content: true,
+    fields: { npc: ref('npcs'), item: ref('items'), price: nat() },
+  },
+  teleports: {
+    key: ['npc', 'to_map'], write: 'contributor', content: true,
+    fields: { npc: ref('npcs'), to_map: ref('maps'), min_level: nat(), max_level: nat(), mp_cost: nat() },
+  },
+  trainers: {
+    key: ['npc', 'skill'], write: 'contributor', content: true,
+    fields: { npc: ref('npcs'), skill: ref('skills'), price: nat(), min_level: nat() },
+  },
+  recipe_ingredients: {
+    key: ['recipe', 'item'], write: 'contributor', content: true,
+    fields: { recipe: ref('recipes'), item: ref('items'), quantity: nat({ required: true }) },
+  },
+  recipe_teachers: {
+    key: ['recipe', 'npc'], write: 'contributor', content: true,
+    fields: { recipe: ref('recipes'), npc: ref('npcs'), price: nat() },
+  },
+  quest_givers: {
+    key: ['quest', 'npc'], write: 'contributor', content: true,
+    fields: { quest: ref('quests'), npc: ref('npcs') },
+  },
+  quest_steps: {
+    key: ['quest', 'step'], write: 'contributor', content: true,
+    fields: { quest: ref('quests'), step: nat(), text: long(), npc: ref('npcs') },
+  },
+  quest_step_needs: {
+    key: ['quest', 'step', 'kind', 'target'], write: 'contributor', content: true,
+    fields: {
+      quest: ref('quests'), step: nat(), kind: { type: 'text', enum: ['item', 'mob', 'gold'] },
+      target: { type: 'text', refBy: { field: 'kind', tables: { item: 'items', mob: 'mobs' } } },
+      quantity: nat(),
+    },
+    parents: [{ table: 'quest_steps', cols: { quest: 'quest', step: 'step' } }],
+  },
+  quest_rewards: {
+    key: ['quest', 'kind', 'target'], write: 'contributor', content: true,
+    fields: {
+      quest: ref('quests'), kind: { type: 'text', enum: ['item', 'class'] },
+      target: { type: 'text', refBy: { field: 'kind', tables: { item: 'items', class: 'list:classes' } } },
+      quantity: nat(),
+    },
+  },
+  quest_choices: {
+    key: ['quest', 'choice'], write: 'contributor', content: true,
+    fields: { quest: ref('quests'), choice: nat(), label: text({ required: true }), reward_class: list('classes'), next_step: nat() },
+  },
+  quest_prereqs: {
+    key: ['quest', 'required'], write: 'contributor', content: true,
+    fields: { quest: ref('quests'), required: ref('quests'), reason: text() },
+  },
+};
+
+/** Fields every row has, managed by the server (`deleted` can also be set by a writer). */
+export const META = ['created_at', 'created_by', 'updated_at', 'contributor', 'seq', 'deleted'] as const;
+/** Content rows also record the tool that last changed them. */
+export const CONTENT_META = ['source'] as const;
+/** Fields content rows also have, set by the writer like ordinary fields. */
+export const CONTENT: Record<string, Field> = {
+  event: ref('events'),
+  edition: ref('event_editions'),
+  seen_at: { type: 'datetime' },
+};
+
+export const MAX_TEXT = 500;
+export const MAX_LONGTEXT = 5000;
+
+/** Fields a writer may set on a table, key fields excluded. */
+export function writable(t: Table): Record<string, Field> {
+  const out: Record<string, Field> = {};
+  for (const [name, f] of Object.entries(t.fields)) if (!t.key.includes(name)) out[name] = f;
+  if (t.content) Object.assign(out, CONTENT);
+  return out;
+}
+
+/** Schema as JSON, for tools and the admin interface. */
+export function describe() {
+  const field = (f: Field) => ({ ...f, pattern: f.pattern?.source });
+  return {
+    version: 1,
+    lists: LISTS,
+    tables: Object.fromEntries(Object.entries(TABLES).map(([name, t]) => [name, {
+      key: t.key, write: t.write, content: t.content, parents: t.parents ?? [],
+      fields: Object.fromEntries(Object.entries(t.fields).map(([n, f]) => [n, field(f)])),
+    }])),
+    content_fields: Object.fromEntries(Object.entries(CONTENT).map(([n, f]) => [n, field(f)])),
+    meta_fields: META,
+    content_meta_fields: CONTENT_META,
+  };
+}
