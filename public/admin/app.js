@@ -674,7 +674,7 @@ function recordView(table, key, prefill = {}, params = new URLSearchParams()) {
   const drawActions = () => {
     const n = dirtyFields().length;
     fill(actions,
-      thumb(imageOf(table, draft), 48, TABLE_ICON[table] || 'link'),
+      table === 'npcs' && draft.portrait ? thumb(draft.portrait, 128) : thumb(imageOf(table, draft), 48, TABLE_ICON[table] || 'link'),
       h('div', { class: 'titles' },
         h('h1', {}, isNew ? `Nouvelle ligne · ${tableLabel(table)}` : title(table, original)),
         !isNew && h('div', { class: 'sub' }, tableLabel(table), table !== 'lists' && original.id != null && h('span', { class: 'mono' }, original.id),
