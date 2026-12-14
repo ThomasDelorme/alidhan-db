@@ -13,11 +13,11 @@ const TABLE_LABELS = {
   recipe_teachers: 'Maîtres des recettes', quest_givers: 'Donneurs de quête', quest_steps: 'Étapes de quête',
   quest_step_needs: 'Besoins des étapes', quest_rewards: 'Récompenses de quête', quest_choices: 'Choix de quête',
   quest_prereqs: 'Liens entre quêtes', quest_options: 'Options des choix', quest_step_npcs: 'PNJ des étapes',
-  factions: 'Factions', item_variants: "Versions d'objets", dialogs: 'Dialogues', dialog_options: 'Réponses aux dialogues',
+  factions: 'Factions', item_variants: "Versions d'objets", item_variant_stats: 'Bonus des versions', dialogs: 'Dialogues', dialog_options: 'Réponses aux dialogues',
 };
 const GROUPS = [
   ['Contenu', ['maps', 'mobs', 'npcs', 'items', 'skills', 'quests', 'recipes', 'factions', 'dialogs', 'zones', 'map_variants', 'item_variants']],
-  ['Liens', ['spawns', 'drops', 'warps', 'item_stats', 'npc_roles', 'shop_items', 'teleports', 'trainers', 'dialog_options',
+  ['Liens', ['spawns', 'drops', 'warps', 'item_stats', 'item_variant_stats', 'npc_roles', 'shop_items', 'teleports', 'trainers', 'dialog_options',
     'recipe_ingredients', 'recipe_teachers', 'quest_givers', 'quest_steps', 'quest_step_npcs', 'quest_step_needs',
     'quest_rewards', 'quest_choices', 'quest_options', 'quest_prereqs']],
   ['Référentiel', ['lists', 'events', 'event_editions', 'updates']],
@@ -994,6 +994,7 @@ function overview(table, row, params) {
     return onMapPart || talk ? h('div', {}, onMapPart, talk) : null;
   }
   if (table === 'quests') return questWalkthrough(row);
+  if (table === 'items') return itemVersions(row);
   if (table === 'mobs') {
     const byMap = new Map();
     for (const s of live('spawns').filter((x) => x.mob === row.id)) (byMap.get(s.map) || byMap.set(s.map, []).get(s.map)).push([s.x, s.y]);
@@ -1012,6 +1013,26 @@ function overview(table, row, params) {
   return null;
 }
 const parseCells = (s) => (s ? s.split(';').map((c) => c.split(',').map(Number)).filter((c) => c.length === 2 && c.every(Number.isFinite)) : []);
+
+// ── Versions d'objets ──
+/** The versions of an item side by side: image, faction, and what each changes from the item. */
+function itemVersions(item) {
+  const versions = live('item_variants').filter((v) => v.item === item.id);
+  if (!versions.length) return null;
+  const stats = (rows) => rows.map((r) => `${display('item_stats', 'stat', r.stat, r)} ${r.value > 0 ? '+' : ''}${r.value}`).join(', ');
+  const base = stats(live('item_stats').filter((r) => r.item === item.id));
+  return h('div', { class: 'section' }, h('div', { class: 'section-head' }, h('h3', {}, `Versions (${versions.length})`),
+    btn('Ajouter', { icon: 'plus', small: true, href: `#/new/item_variants?prefill=${encodeURIComponent(JSON.stringify({ item: item.id }))}` })),
+    h('div', { class: 'versions' }, versions.map((v) => {
+      const own = live('item_variant_stats').filter((r) => r.item === item.id && r.variant === v.variant);
+      const changes = ['level', 'rarity', 'weight', 'sell_price'].filter((k) => v[k] != null).map((k) => `${fieldLabel(k)} ${display('item_variants', k, v[k], v)}`);
+      return h('a', { class: 'card version', href: linkTo('item_variants', v) }, thumb(v.image || item.image, 64, 'item'),
+        h('div', {}, h('div', { class: 'qhead' }, h('b', {}, v.variant), v.faction && h('span', { class: 'chip' }, refLabel('factions', v.faction)), checkChip('item_variants', v)),
+          v.description && h('div', { class: 'muted' }, v.description),
+          changes.length > 0 && h('div', {}, changes.join(' · ')),
+          h('div', { class: 'small' }, own.length ? `Bonus : ${stats(own)}` : base ? `Bonus de l’objet : ${base}` : '')));
+    })));
+}
 
 // ── À vérifier ──
 /** Content rows a tool deduced, waiting for a person to check them. */

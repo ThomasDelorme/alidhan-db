@@ -120,10 +120,19 @@ export const TABLES: Record<string, Table> = {
       weight: nat(), sell_price: nat(), effect: text(), requires_allegiance: { type: 'bool' },
     },
   },
-  // A version of the item under the same name: its fields replace the item's, the rest is shared.
+  // A version of the item under the same name (a faction's colour, another stat profile): its fields and its stats
+  // replace the item's, the rest is shared.
   item_variants: {
     key: ['item', 'variant'], write: 'contributor', content: true,
-    fields: { item: ref('items'), variant: slug(), faction: ref('factions'), image: text(), description: long() },
+    fields: {
+      item: ref('items'), variant: slug(), faction: ref('factions'), image: text(), description: long(), level: nat(),
+      rarity: list('rarities'), weight: nat(), sell_price: nat(),
+    },
+  },
+  item_variant_stats: {
+    key: ['item', 'variant', 'stat'], write: 'contributor', content: true,
+    fields: { item: ref('items'), variant: slug(), stat: list('stats'), value: int({ required: true }) },
+    parents: [{ table: 'item_variants', cols: { item: 'item', variant: 'variant' } }],
   },
   skills: {
     key: ['id'], write: 'contributor', content: true,
@@ -160,7 +169,8 @@ export const TABLES: Record<string, Table> = {
   },
   drops: {
     key: ['mob', 'item'], write: 'contributor', content: true,
-    fields: { mob: ref('mobs'), item: ref('items'), tier: list('drop_tiers') },
+    fields: { mob: ref('mobs'), item: ref('items'), tier: list('drop_tiers'), variant: text() },
+    parents: [{ table: 'item_variants', cols: { item: 'item', variant: 'variant' }, unlessEmpty: 'variant' }],
   },
   warps: {
     key: ['map', 'x', 'y', 'variant'], write: 'contributor', content: true,
@@ -250,7 +260,7 @@ export const TABLES: Record<string, Table> = {
     key: ['quest', 'reward'], write: 'contributor', content: true,
     fields: {
       quest: ref('quests'), reward: nat(), step: nat(), choice: nat(), option: nat(), class: list('classes'),
-      faction: ref('factions'), pool: nat(),
+      faction: ref('factions'), pool: nat(), variant: text(),
       kind: { type: 'text', enum: [...RESOURCES, 'item', 'skill', 'class', 'map'], required: true },
       target: { type: 'text', refBy: { field: 'kind', tables: { item: 'items', skill: 'skills', class: 'list:classes', map: 'maps' } } },
       quantity: int(),
@@ -258,6 +268,7 @@ export const TABLES: Record<string, Table> = {
     parents: [
       { table: 'quest_steps', cols: { quest: 'quest', step: 'step' }, unlessEmpty: 'step' },
       { table: 'quest_options', cols: { quest: 'quest', choice: 'choice', option: 'option' }, unlessEmpty: 'option' },
+      { table: 'item_variants', cols: { target: 'item', variant: 'variant' }, unlessEmpty: 'variant' },
     ],
   },
   quest_prereqs: {

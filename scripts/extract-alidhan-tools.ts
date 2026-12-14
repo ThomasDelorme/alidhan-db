@@ -64,6 +64,16 @@ for (const m of all('maps')) {
   }
 }
 
+// Versions of an item: one per image seen under its name (recorder 9.46 keeps them; before, only the last one).
+const itemVersions: Record<string, any[]> = {};
+for (const i of all('items')) {
+  const seen = Object.values<any>(i.versions ?? {});
+  const list = seen.length ? seen : [i];
+  itemVersions[i.name] = list.filter((v) => path(v.image)).map((v) => ({
+    image: path(v.image), description: v.description, level: v.level, rarity: v.rarity, weight: v.weight, sell: v.sellValue,
+    stats: v.characteristics ? Object.fromEntries(Object.entries<number>(v.characteristics).filter(([, n]) => n)) : undefined,
+  }));
+}
 const itemInfo: Record<string, { requiresAllegiance?: boolean }> = {};
 for (const i of all('items')) if (typeof i.requiresAllegiance === 'boolean') itemInfo[i.name] = { requiresAllegiance: i.requiresAllegiance };
 const skillInfo: Record<string, { maxUpgrades?: number }> = {};
@@ -111,6 +121,6 @@ for (const e of all('ext')) {
   for (const o of e.data.options) if (o.needs?.length) (classNeeds[e.id] ??= {})[o.label] = o.needs.map((n: any) => ({ item: n.item, qty: n.qty }));
 }
 
-const extras = { maps, mobs, npcs, items, skills, quests, respawn, exclusive, mapInfo, itemInfo, skillInfo, stockImages, teleports, dialogs, dialogIds: Object.fromEntries(idOf), classNeeds };
+const extras = { maps, mobs, npcs, items, skills, quests, respawn, exclusive, mapInfo, itemInfo, skillInfo, stockImages, itemVersions, teleports, dialogs, dialogIds: Object.fromEntries(idOf), classNeeds };
 writeFileSync(out, JSON.stringify(extras, null, 1));
 console.log(Object.fromEntries(Object.entries(extras).map(([k, v]) => [k, Object.keys(v).length])));

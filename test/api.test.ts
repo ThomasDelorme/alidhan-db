@@ -174,9 +174,19 @@ describe('writing', () => {
       { table: 'dialogs', key: { npc: 'merchant:7', dialog: 'b2' }, set: { order: 1 } },
     ]);
     expect(more.status).toBe(200);
+    const versions = await write(alice.token, [
+      { table: 'item_variants', key: { item: 'bandeau', variant: 'rouge' }, set: { level: 6 } },
+      { table: 'item_variant_stats', key: { item: 'bandeau', variant: 'rouge', stat: 'vitality' }, set: { value: 1 } },
+      { table: 'mobs', key: { id: 'garde' }, set: { name: 'Garde' } },
+      { table: 'drops', key: { mob: 'garde', item: 'bandeau' }, set: { variant: 'rouge' } },
+      { table: 'quest_rewards', key: { quest: '40', reward: 1 }, set: { kind: 'item', target: 'bandeau', variant: 'rouge' } },
+    ]);
+    expect(versions.body.error ?? versions.status).toBe(200);
+    const noVersion = await write(alice.token, [{ table: 'item_variant_stats', key: { item: 'bandeau', variant: 'bleu', stat: 'vitality' }, set: { value: 1 } }]);
+    expect(noVersion.status).toBe(400);
     const orphan = await write(alice.token, [{ table: 'dialogs', key: { npc: 'merchant:7', dialog: 'd4' }, set: { text: 'x', variant_of: 'nope' } }]);
     expect(orphan.status).toBe(400);
-    const bad = await write(alice.token, [{ table: 'shop_items', key: { npc: 'merchant:7', item: 'bandeau' }, set: { variant: 'rouge' } }]);
+    const bad = await write(alice.token, [{ table: 'shop_items', key: { npc: 'merchant:7', item: 'bandeau' }, set: { variant: 'bleu' } }]);
     expect(bad.body.error).toMatch(/item_variants/);
     const dangling = await write(alice.token, [{ table: 'dialog_options', key: { npc: 'merchant:7', dialog: 'a1', option: 1 }, set: { label: 'Non', next: 'zz' } }]);
     expect(dangling.status).toBe(400);

@@ -242,3 +242,5 @@ p.bad { color: var(--bad); }
 .small { font-size: 12px; }
 .qdialogs { display: grid; gap: 6px; margin: 6px 0; }
 .dialog .leadin { margin: 4px 0 6px; padding-bottom: 6px; border-bottom: 1px dashed var(--line); }
+.versions { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
+.card.version { display: flex; gap: 10px; padding: 10px; color: inherit; text-decoration: none; }

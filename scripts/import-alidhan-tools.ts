@@ -26,7 +26,7 @@ const event = (e?: string) => (e && /^Noël/.test(e) ? 'noel' : undefined);
 
 // One op per row; later calls for the same row add fields without overwriting set ones.
 const TABLE_ORDER = [
-  'lists', 'events', 'factions', 'maps', 'items', 'item_variants', 'mobs', 'npcs', 'skills', 'quests', 'recipes',
+  'lists', 'events', 'factions', 'maps', 'items', 'item_variants', 'item_variant_stats', 'mobs', 'npcs', 'skills', 'quests', 'recipes',
   'item_stats', 'spawns', 'drops', 'warps', 'npc_roles', 'shop_items', 'teleports', 'trainers',
   'recipe_ingredients', 'recipe_teachers', 'quest_givers', 'quest_choices', 'quest_options', 'quest_steps',
   'quest_step_npcs', 'quest_step_needs', 'quest_rewards', 'quest_prereqs', 'dialogs', 'dialog_options',
@@ -56,9 +56,26 @@ const faction = (name?: string) => {
 };
 for (const f of ['Cartel de Brumebois', 'Royalistes', 'Exilés', 'Brigands', 'Ermites']) faction(f);
 
+// Item versions: several images under one name, or one image whose description names a faction ("Modèle
+// cartellois", "Marque d'appartenance au Cartel"). A version is named after what its image adds (bandeau_vert → vert).
+const FACTION_WORDS: [RegExp, string][] = [
+  [/cartel/i, 'Cartel de Brumebois'], [/royalist/i, 'Royalistes'], [/exil/i, 'Exilés'], [/brigand/i, 'Brigands'], [/ermite/i, 'Ermites'],
+];
+const factionOfText = (t?: string) => {
+  const m = /(?:mod[èe]le|appartenance)\s+(?:au |aux |à la |à l'|des |du )?([^.]+)/i.exec(t ?? '');
+  return m ? FACTION_WORDS.find(([re]) => re.test(m[1]))?.[1] : undefined;
+};
+const versionNames = (images: string[]) => {
+  const base = images.map((p) => p.split('/').pop()!.replace(/\.png$/, ''));
+  if (base.length === 1) return [slug(base[0].split('_').pop()!)];
+  let prefix = 0;
+  while (base.every((b) => b[prefix] === base[0][prefix]) && prefix < base[0].length) prefix++;
+  return base.map((b) => slug(b.slice(prefix)) || slug(b));
+};
+const variantOfImage = new Map<string, string>();
 const variantSold = (npcKey: string, name: string, id: string) => {
-  const colour = /_([a-z]+)\.png$/.exec(x.stockImages[npcKey]?.[name] ?? '')?.[1];
-  return colour && rows.has('item_variants' + JSON.stringify({ item: id, variant: colour })) ? colour : undefined;
+  const image = x.stockImages[npcKey]?.[name];
+  return image ? variantOfImage.get(`${id}|${image}`) : undefined;
 };
 const mapName = new Map<string, string>();
 for (const m of d.maps) mapName.set(m.id, m.name);
@@ -113,16 +130,29 @@ for (const i of d.items) {
     rarity: listValue('rarities', i.rarity), weight: i.weight, sell_price: i.sell, event: event(i.event),
     requires_allegiance: x.itemInfo[i.name]?.requiresAllegiance,
   });
-  // A faction's mark: the same item in each faction's colour, named after the image (bandeau_vert → vert).
-  const mark = /appartenance (?:au|aux|à la|à l') ?(.+?)\.?$/i.exec(i.desc ?? '');
-  const colour = /_([a-z]+)\.png$/.exec(x.items[i.name] ?? '')?.[1];
-  if (mark && colour) {
-    put('item_variants', { item: id, variant: colour }, {
-      faction: faction(mark[1]), image: x.items[i.name], description: i.desc, to_check: 'Version déduite de la description et de la couleur de l’image.',
-    });
-  }
   for (const [stat, value] of Object.entries(i.stats ?? {})) {
     if (value) put('item_stats', { item: id, stat: listValue('stats', stat) }, { value });
+  }
+  const versions = x.itemVersions[i.name] ?? [];
+  if (versions.length > 1 || versions.some((v: any) => factionOfText(v.description))) {
+    const names = versionNames(versions.map((v: any) => v.image));
+    const same = (a?: Record<string, number>, b?: Record<string, number>) => JSON.stringify(Object.entries(a ?? {}).sort()) === JSON.stringify(Object.entries(b ?? {}).sort());
+    versions.forEach((v: any, n: number) => {
+      const variant = names[n];
+      const f = factionOfText(v.description);
+      variantOfImage.set(`${id}|${v.image}`, variant);
+      const differs = (a: unknown, b: unknown) => (a != null && a !== b ? a : undefined);
+      put('item_variants', { item: id, variant }, {
+        faction: faction(f), image: v.image, description: v.description, level: differs(v.level, i.level),
+        rarity: listValue('rarities', differs(v.rarity, i.rarity) as string | undefined), weight: differs(v.weight, i.weight), sell_price: differs(v.sell, i.sell),
+        to_check: versions.length > 1
+          ? `Version déduite : même nom, autre image${f ? ' ; faction lue dans la description' : ''}.`
+          : 'Version déduite : la description nomme une faction, les autres couleurs restent à relever.',
+      });
+      if (versions.length > 1 && v.stats && !same(v.stats, i.stats)) {
+        for (const [stat, value] of Object.entries<number>(v.stats)) put('item_variant_stats', { item: id, variant, stat: listValue('stats', stat) }, { value });
+      }
+    });
   }
   for (const s of i.sold ?? []) put('shop_items', { npc: npc(s.npc), item: id }, { price: s.price, variant: variantSold(s.npc, i.name, id) });
 }

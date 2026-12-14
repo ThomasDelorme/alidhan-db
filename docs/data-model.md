@@ -125,10 +125,16 @@ plutôt que de les fusionner (voir questions ouvertes).
 | `effect` | pour un consommable : texte (« Rend 160 points de vie ») |
 | `requires_allegiance` | il faut avoir rejoint une faction pour le porter |
 
-Un même objet peut exister en plusieurs versions sous le même nom : le Bandeau est bleu, vert ou rouge selon la
-faction (« Marque d'appartenance au Cartel de Brumebois »). Chaque version est une ligne de `item_variants`
-(objet + version, ex. `bandeau` + `vert`) avec sa faction, son image et sa description ; le reste (stats, poids,
-prix) est celui de l'objet. Un marchand qui vend une version précise l'indique dans `shop_items.variant`.
+Un même objet peut exister en plusieurs versions sous le même nom : le Bandeau et le Bouclier léger sont bleus,
+verts ou rouges selon la faction (« Modèle cartellois »), l'Insigne du conscrit change aussi de bonus, l'Armure du
+conscrit a une version homme et une version femme. Chaque version est une ligne de `item_variants` (objet +
+version, ex. `bouclier-leger` + `vert`) avec sa faction, son image, sa description et, s'ils changent, son niveau,
+sa rareté, son poids et son prix de revente ; si ses bonus changent, ils sont tous dans `item_variant_stats` et
+remplacent ceux de l'objet. Le reste est celui de l'objet.
+
+Ce qui nomme un objet (butin, récompense, recette) nomme l'objet ; un marchand (`shop_items`), un butin
+(`drops`) ou une récompense (`quest_rewards`) qui donne une version précise l'indique dans `variant`. Sans
+version, une récompense donne celle de la faction du joueur.
 
 Les bonus vont dans `item_stats` : une ligne par objet et par stat, seulement quand le bonus n'est pas nul.
 
@@ -140,12 +146,13 @@ Une ligne par lien : ajouter un lien n'écrase jamais celui d'un autre.
 |---|---|---|
 | `item_stats` | objet + stat | bonus que donne l'objet |
 | `spawns` | monstre + carte + x + y (+ variante de carte) | ce monstre a été vu sur cette case ; taille du groupe |
-| `drops` | monstre + objet | ce monstre peut lâcher cet objet ; `tier` facultatif (commun / rare / très rare) |
+| `drops` | monstre + objet | ce monstre peut lâcher cet objet ; `tier` facultatif (commun / rare / très rare) ; version, si on la connaît |
 | `warps` | carte + x + y (+ variante de carte) | carte et case où mène cette sortie ; niveau minimum |
 | `npc_roles` | PNJ + rôle | rôle pris dans `roles` |
 | `shop_items` | PNJ + objet | ce que vend un marchand, et son prix ; version de l'objet s'il en a plusieurs |
 | `teleports` | PNJ + carte d'arrivée | où envoie un téléporteur ; niveaux min et max ; coût en PM, PA et or (ex. 30 PM pour le Transporteur d'Alidhan) |
-| `item_variants` | objet + version | faction, image, description de cette version |
+| `item_variants` | objet + version | faction, image, description, niveau, rareté, poids, prix de revente de cette version |
+| `item_variant_stats` | version + stat | bonus de cette version, quand ils diffèrent de ceux de l'objet |
 | `dialog_options` | dialogue + n° de réponse | ce que le joueur peut répondre ; dialogue du même PNJ auquel la réponse mène ; option de quête qu'elle choisit |
 | `trainers` | PNJ + compétence | ce qu'enseigne un maître ; prix, niveau minimum |
 | `recipe_ingredients` | recette + objet | quantité |
