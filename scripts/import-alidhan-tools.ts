@@ -185,7 +185,7 @@ for (const m of d.monsters) {
   const id = slug(m.name);
   const e = x.mobs[m.name] ?? {};
   put('mobs', { id }, {
-    name: m.name, description: m.desc, danger: listValue('danger_levels', m.danger), gold: m.gold,
+    name: m.name, description: m.desc, gold: m.gold,
     image: e.image, hp: e.hp, level: e.level, respawn_seconds: measuredRespawn(m.name),
   });
   for (const l of m.locs ?? []) {
@@ -454,6 +454,8 @@ async function send(source: string, all: any[]) {
       if (def.refBy && def.refBy.field in set && !(f in (o.set ?? {})) && row[f] != null && !theirs.has(`${id}|${f}`)) set[f] = null;
     }
     if (o.table === 'maps') Object.assign(set, grownCells(row, o.set ?? {}));
+    // Danger depends on the viewer's level, not on the mob: what we gave before is taken back.
+    if (o.table === 'mobs' && row.danger != null && !theirs.has(`${id}|danger`)) set.danger = null;
     // An NPC named in the admin, not in our export: its `person` comes from that name.
     if (o.table === 'npcs' && row.person == null && typeof row.name === 'string' && row.name !== row.id) set.person = slug(row.name);
     // A cleared `to_check` means a person checked the row: set again only with a newly deduced value.

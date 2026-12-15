@@ -89,7 +89,7 @@ Petites listes gérées par les admins, pour que les trois outils emploient les 
 | `factions` | premier mot du nom (`cartel`, `royalistes`, `exiles`, `brigands`, `ermites`) | nom, description, image |
 | `maps` | id du jeu | nom, description (celle qu'affiche une sortie qui y mène), zone, faction du territoire, largeur, hauteur, image, zone d'XP réduite (oui/non), cases bloquées |
 | `map_variants` | carte + variante (`hiver`, `automne`…) | image, déclencheur : événement, quête, ou inconnu |
-| `mobs` | slug nom + variante | nom, variante, description, niveau, PV, dégâts, danger, or lâché, temps de réapparition, image |
+| `mobs` | slug nom + variante | nom, variante, description, niveau, PV, dégâts, danger (déconseillé : le jeu le calcule selon le niveau de celui qui regarde ; alidhan-tools le laisse vide), or lâché, temps de réapparition, image |
 | `npcs` | type + id du jeu (`questNpc:53`) | nom, description, carte, x, y, `map_icon`, `portrait`, `person` (slug du nom : le même personnage placé ailleurs, sous un autre id, a le même) |
 | `items` | slug du nom | voir ci-dessous |
 | `skills` | slug du nom (`boule-de-feu-2`) | id du jeu, nom, rang (I, II…), classe, type, description, coût en PA, coût en mana, recharge, portée, niveau minimum, nombre d'améliorations maximum, image |
