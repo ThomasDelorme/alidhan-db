@@ -266,6 +266,8 @@ export const TABLES: Record<string, Table> = {
       kind: { type: 'text', enum: [...RESOURCES, 'item', 'skill', 'class', 'map'], required: true },
       target: { type: 'text', refBy: { field: 'kind', tables: { item: 'items', skill: 'skills', class: 'list:classes', map: 'maps' } } },
       quantity: int(),
+      // An item given for the quest itself (a letter to carry), not kept as a reward.
+      quest_item: { type: 'bool' },
     },
     parents: [
       { table: 'quest_steps', cols: { quest: 'quest', step: 'step' }, unlessEmpty: 'step' },

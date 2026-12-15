@@ -171,7 +171,7 @@ Une ligne par lien : ajouter un lien n'écrase jamais celui d'un autre.
 | `quest_step_needs` | étape + n° de besoin | objet à apporter, monstre à tuer, XP, or, PA, PM ou honneur à payer ; quantité ; classe ou option dont il dépend |
 | `quest_choices` | quête + n° de choix | étape qu'il termine (vide : en acceptant la quête) ; sorte : `path` (change la suite), `quiz` (une bonne réponse, les autres font recommencer), `pick` (récompense au choix) ; question |
 | `quest_options` | choix + n° d'option | libellé ; bonne réponse (quiz) ; étape suivante |
-| `quest_rewards` | quête + n° de récompense | XP, or, PA, PM, honneur, objet, compétence, classe ou accès à une carte ; quantité ; étape qui la donne (vide : en acceptant la quête) ; option, classe ou faction dont elle dépend ; tirage au sort |
+| `quest_rewards` | quête + n° de récompense | XP, or, PA, PM, honneur, objet, compétence, classe ou accès à une carte ; quantité ; étape qui la donne (vide : en acceptant la quête) ; option, classe ou faction dont elle dépend ; tirage au sort ; `quest_item` : objet donné pour la quête elle-même (une lettre à porter), pas une récompense gardée |
 | `quest_prereqs` | quête + autre quête | `requires` : quête à finir avant ; `excludes` : prendre l'une ferme l'autre ; raison |
 
 Une quête se lit étape par étape : chaque étape demande des objets ou des ressources, peut poser un choix,

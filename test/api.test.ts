@@ -186,6 +186,10 @@ describe('writing', () => {
       { table: 'quest_rewards', key: { quest: '40', reward: 1 }, set: { kind: 'item', target: 'bandeau', variant: 'rouge' } },
     ]);
     expect(versions.body.error ?? versions.status).toBe(200);
+    const letter = await write(alice.token, [{ table: 'quest_rewards', key: { quest: '40', reward: 2 }, set: { kind: 'item', target: 'bandeau', step: 0, quest_item: true } }]);
+    expect(letter.body.error ?? letter.status).toBe(200);
+    const notBool = await write(alice.token, [{ table: 'quest_rewards', key: { quest: '40', reward: 3 }, set: { kind: 'item', target: 'bandeau', quest_item: 'oui' } }]);
+    expect(notBool.status).toBe(400);
     const noVersion = await write(alice.token, [{ table: 'item_variant_stats', key: { item: 'bandeau', variant: 'bleu', stat: 'vitality' }, set: { value: 1 } }]);
     expect(noVersion.status).toBe(400);
     const orphan = await write(alice.token, [{ table: 'dialogs', key: { npc: 'merchant:7', dialog: 'd4' }, set: { text: 'x', variant_of: 'nope' } }]);

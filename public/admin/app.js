@@ -29,7 +29,7 @@ const FIELD_LABELS = {
   slot: 'Emplacement', weapon_type: "Type d'arme", class: 'Classe', rarity: 'Rareté', weight: 'Poids',
   sell_price: 'Prix de revente', effect: 'Effet', rank: 'Rang', type: 'Type', ap_cost: 'Coût en PA',
   mana_cost: 'Coût en mana', cooldown: 'Recharge', range: 'Portée', min_level: 'Niveau min.', max_level: 'Niveau max.',
-  xp: 'XP', item: 'Objet', quantity: 'Quantité', job: 'Métier', grade: 'Grade', duration: 'Durée', stat: 'Stat',
+  xp: 'XP', item: 'Objet', quantity: 'Quantité', quest_item: 'Objet de quête', job: 'Métier', grade: 'Grade', duration: 'Durée', stat: 'Stat',
   value: 'Valeur', mob: 'Monstre', group_size: 'Taille du groupe', tier: 'Rareté du butin', to_map: "Carte d'arrivée",
   to_x: 'X d’arrivée', to_y: 'Y d’arrivée', npc: 'PNJ', role: 'Rôle', price: 'Prix', mp_cost: 'Coût en PM',
   skill: 'Compétence', recipe: 'Recette', quest: 'Quête', step: 'Étape', text: 'Texte', kind: 'Sorte', target: 'Cible',

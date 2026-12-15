@@ -286,7 +286,9 @@ for (const q of d.quests) {
       if (!(v > 0) || (!trusted && ['ap', 'mp', 'honor'].includes(f) && r.src?.[f] !== 'lu')) continue;
       put('quest_rewards', { quest: id, reward: reward++ }, { kind: f, quantity: v, ...where });
     }
-    for (const i of r.items ?? []) put('quest_rewards', { quest: id, reward: reward++ }, { kind: 'item', target: item(i.item), quantity: i.qty, ...where });
+    for (const [list, questItem] of [[r.items, false], [r.received, true]] as const) {
+      for (const i of list ?? []) put('quest_rewards', { quest: id, reward: reward++ }, { kind: 'item', target: item(i.item), quantity: i.qty, quest_item: questItem, ...where });
+    }
     for (const o of r.other ?? []) {
       const sk = /comp[ée]tence\s+(.+)$/i.exec(o);
       const name = sk && skillName.get(sk[1].trim().toLowerCase());
