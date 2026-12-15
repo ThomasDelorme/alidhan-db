@@ -8,8 +8,8 @@ import { writeFileSync } from 'node:fs';
 const [dbPath, out] = process.argv.slice(2);
 const db = new DatabaseSync(dbPath, { readOnly: true });
 const all = (store: string) => db.prepare('SELECT data FROM records WHERE store = ?').all(store).map((r: any) => JSON.parse(r.data));
-const IMG = 'https://data.alidhan-renaissance.fr/img/';
-const path = (url?: string) => (url?.startsWith(IMG) ? url.slice(IMG.length) : undefined);
+// The game gives a few images over http (Crapaud méchant).
+const path = (url?: string) => /^https?:\/\/data\.alidhan-renaissance\.fr\/img\/(.+)$/.exec(url ?? '')?.[1];
 
 const maps: Record<string, string> = {};
 const mobs: Record<string, { image?: string; hp?: number; level?: number }> = {};
