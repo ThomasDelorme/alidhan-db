@@ -1,7 +1,7 @@
 // Imports alidhan-tools data through the API: the encyclopedia export (wiki/build.mjs) for the structure and the
 // manual corrections, the extras (scripts/extract-alidhan-tools.ts) for images, exact HP and game ids.
 // With ali-wiki's mobs.json, adds their values for mobs we have seen, where they agree with our records.
-// Usage: DB_URL=https://… DB_TOKEN=adb_… node scripts/import-alidhan-tools.ts <data.json> <extras.json> [mobs.json] [--dry]
+// Usage: DB_URL=https://… DB_TOKEN=adb_… node scripts/import-alidhan-tools.ts <data.json> <extras.json> [mobs.json] [--dry|--preview]
 // Runs again safely: missing values are filled and our own follow the game; what a person or a partner set stays.
 import { readFileSync } from 'node:fs';
 
@@ -9,6 +9,8 @@ const args = process.argv.slice(2);
 const dry = args.includes('--dry');
 // Also marks rows that already exist as to check (normally only rows the import creates or completes are).
 const markChecks = args.includes('--mark-checks');
+// Prints what would be written to the live database, without writing it.
+const preview = args.includes('--preview');
 const [file, extrasFile, aliwikiFile] = args.filter((a) => !a.startsWith('--'));
 const url = process.env.DB_URL;
 const token = process.env.DB_TOKEN;
@@ -436,8 +438,8 @@ async function othersChanges() {
 const same = (a: unknown, b: unknown) => (a === true ? 1 : a === false ? 0 : a) === (b === true ? 1 : b === false ? 0 : b);
 
 async function send(source: string, all: any[]) {
-  // Empty fields are filled, and our own values follow the game; a value someone else set is never overwritten,
-  // nor a row someone deleted.
+  // Empty fields are filled, and our own values follow the game; a field someone else changed is never written again,
+  // even emptied, nor a row someone deleted.
   const live = ((await (await fetch(`${url}/v1/dump`)).json()) as any).tables as Record<string, Record<string, unknown>[]>;
   const schema: any = await (await fetch(`${url}/v1/schema`)).json();
   const theirs = await othersChanges();
@@ -450,7 +452,7 @@ async function send(source: string, all: any[]) {
     const row = existing.get(o.table + JSON.stringify(o.key));
     if (!row) return theirs.has(`${id}|deleted`) ? [] : [o];
     const set = Object.fromEntries(Object.entries(o.set ?? {}).filter(([k, v]) =>
-      row[k] === null || row[k] === undefined || (!same(row[k], v) && !theirs.has(`${id}|${k}`) && k !== 'blocked' && k !== 'free')));
+      !theirs.has(`${id}|${k}`) && (row[k] === null || row[k] === undefined || (!same(row[k], v) && k !== 'blocked' && k !== 'free'))));
     // A field whose meaning depends on one that changes (a reward's target on its kind) is cleared with it.
     for (const [f, def] of Object.entries<any>(schema.tables[o.table].fields)) {
       if (def.refBy && def.refBy.field in set && !(f in (o.set ?? {})) && row[f] != null && !theirs.has(`${id}|${f}`)) set[f] = null;
@@ -465,6 +467,10 @@ async function send(source: string, all: any[]) {
     return Object.keys(set).length ? [{ ...o, set }] : [];
   });
   console.log(`${source}: ${todo.length} rows to write`);
+  if (preview) {
+    for (const o of todo) console.log(`  ${o.table} ${JSON.stringify(o.key)} ${JSON.stringify(o.set ?? {})}`);
+    return;
+  }
   for (let i = 0; i < todo.length; i += 200) {
     const chunk = todo.slice(i, i + 200);
     for (;;) {
@@ -509,6 +515,6 @@ async function portraits() {
 }
 
 await send('alidhan-tools', ops);
-const portraitOps = await portraits();
+const portraitOps = preview ? [] : await portraits();
 if (portraitOps?.length) await send('alidhan-tools', portraitOps);
 if (aliwiki.size) await send('ali-wiki', ordered(aliwiki));

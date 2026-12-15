@@ -92,8 +92,8 @@ for (const n of all('npcs')) {
   for (const t of n.destinations ?? []) (teleports[n.key] ??= {})[t.mapId] = { ap: t.apCost, mp: t.mpCost, gold: t.goldCost };
 }
 
-// Dialogues. The same dialogue seen again with other numbers in it (event counters) is one dialogue: its id
-// hashes the text without digits, and the latest text is kept.
+// Dialogues. The same words from the same NPC are one dialogue, whatever their numbers (event counters) or the answers
+// offered (the game offers only what you carry): it keeps the id of the first one seen, the latest text and every answer.
 const plain = (html: string) => html.replace(/<br\s*\/?>|<\/p>/gi, '\n').replace(/<[^>]+>/g, '')
   .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0*39;/g, "'")
   .split('\n').map((l) => l.replace(/[ \t\r]+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
@@ -102,22 +102,35 @@ const hash = (s: string) => {
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
   return h.toString(36);
 };
-const raw = all('dialogs').filter((r) => plain(r.dialog ?? ''));
+const raw = all('dialogs').filter((r) => plain(r.dialog ?? ''))
+  .sort((a, b) => (a.firstSeen ?? a.lastSeen) - (b.firstSeen ?? b.lastSeen) || a.lastSeen - b.lastSeen);
 const idOf = new Map<string, string>();
-for (const r of raw) idOf.set(r.key, hash(`${r.npcKey}\u0001${plain(r.dialog).replace(/\d+/g, '#')}\u0001${(r.options ?? []).map((o: any) => o.message).join('\u0001')}`));
+const firstOf = new Map<string, string>();
+for (const r of raw) {
+  const words = `${r.npcKey}\u0001${plain(r.dialog).replace(/\d+/g, '#')}`;
+  if (!firstOf.has(words)) firstOf.set(words, hash(`${words}\u0001${(r.options ?? []).map((o: any) => o.message).join('\u0001')}`));
+  idOf.set(r.key, firstOf.get(words)!);
+}
 const dialogs: Record<string, any> = {};
+const nextOf = new Map<string, Map<string, string>>();
 for (const r of raw.sort((a, b) => a.lastSeen - b.lastSeen)) {
   const key = `${r.npcKey}|${idOf.get(r.key)}`;
   const prev = dialogs[key];
-  const next = new Map<number, string>(prev ? Object.entries(prev.next).map(([k, v]) => [Number(k), v as string]) : []);
-  (r.options ?? []).forEach((o: any, n: number) => {
+  const options: string[] = prev ? [...prev.options] : [];
+  const next = nextOf.get(key) ?? nextOf.set(key, new Map()).get(key)!;
+  for (const o of r.options ?? []) {
+    if (!options.includes(o.message)) options.push(o.message);
     const to = r.next?.find((x: any) => x.optionId === o.id)?.to;
-    if (to && idOf.has(to)) next.set(n, idOf.get(to)!);
-  });
+    if (to && idOf.has(to)) next.set(o.message, idOf.get(to)!);
+  }
   dialogs[key] = {
     npc: r.npcKey, id: idOf.get(r.key), text: plain(r.dialog), opens: (r.via ?? []).includes('Début de la conversation') || prev?.opens,
-    options: (r.options ?? []).map((o: any) => o.message), next: Object.fromEntries(next),
+    options, next: {},
   };
+}
+for (const [key, g] of Object.entries(dialogs)) {
+  const next = nextOf.get(key)!;
+  g.next = Object.fromEntries(g.options.flatMap((label: string, n: number) => (next.has(label) ? [[n, next.get(label)]] : [])));
 }
 
 // ali-wiki's needs by class, to recognise which class our own records of a quest were made with.
