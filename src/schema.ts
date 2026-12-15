@@ -85,13 +85,15 @@ export const TABLES: Record<string, Table> = {
     key: ['id'], write: 'contributor', content: true,
     fields: { id: slug(), name: text({ required: true }), description: long(), image: text() },
   },
-  // `blocked`: one bit per cell (cell y × width + x, bit i of byte i >> 3, low bit first), in base64.
+  // `blocked`, `free`: one bit per cell (cell y × width + x, bit i of byte i >> 3, low bit first), in base64. A cell in
+  // neither has not been seen yet.
   // `faction`: the territory the map belongs to.
   maps: {
     key: ['id'], write: 'contributor', content: true,
     fields: {
       id: gameId(), name: text({ required: true }), description: long(), zone: ref('zones'), faction: ref('factions'),
       width: nat(), height: nat(), image: text(), reduced_xp: { type: 'bool' }, blocked: long({ pattern: BASE64 }),
+      free: long({ pattern: BASE64 }),
     },
   },
   map_variants: {
@@ -109,7 +111,7 @@ export const TABLES: Record<string, Table> = {
     key: ['id'], write: 'contributor', content: true,
     fields: {
       id: text({ pattern: NPC_ID }), name: text({ required: true }), description: long(), map: ref('maps'),
-      x: nat(), y: nat(), map_icon: text(), portrait: text(),
+      x: nat(), y: nat(), map_icon: text(), portrait: text(), person: slug(),
     },
   },
   items: {
@@ -137,7 +139,7 @@ export const TABLES: Record<string, Table> = {
   skills: {
     key: ['id'], write: 'contributor', content: true,
     fields: {
-      id: slug(), name: text({ required: true }), rank: nat(), class: list('classes'), type: list('skill_types'),
+      id: slug(), game_id: gameId(), name: text({ required: true }), rank: nat(), class: list('classes'), type: list('skill_types'),
       description: long(), ap_cost: nat(), mana_cost: nat(), cooldown: nat(), range: nat(), min_level: nat(),
       max_upgrades: nat(), image: text(),
     },
@@ -145,7 +147,7 @@ export const TABLES: Record<string, Table> = {
   quests: {
     key: ['id'], write: 'contributor', content: true,
     fields: {
-      id: gameId(), name: text({ required: true }), description: long(), min_level: nat(), repeatable: { type: 'bool' },
+      id: slug(), game_id: gameId(), name: text({ required: true }), description: long(), min_level: nat(), repeatable: { type: 'bool' },
       faction: ref('factions'),
     },
   },

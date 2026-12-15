@@ -2,7 +2,7 @@
 // manual corrections, the extras (scripts/extract-alidhan-tools.ts) for images, exact HP and game ids.
 // With ali-wiki's mobs.json, adds their values for mobs we have seen, where they agree with our records.
 // Usage: DB_URL=https://… DB_TOKEN=adb_… node scripts/import-alidhan-tools.ts <data.json> <extras.json> [mobs.json] [--dry]
-// Runs again safely: existing values are never overwritten, only missing ones filled.
+// Runs again safely: missing values are filled and our own follow the game; what a person or a partner set stays.
 import { readFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
@@ -106,20 +106,22 @@ const item = (name: string, set: Record<string, unknown> = {}) => {
   put('items', { id }, { name, image: x.items[name], ...set });
   return id;
 };
+// The game gives an NPC placed in several maps one id per place: `person` (the slug of its name) links them.
 const npc = (key: string) => {
-  put('npcs', { id: key }, { name: d.npcNames[key] ?? key, map_icon: x.npcs[key] });
+  const name = d.npcNames[key] ?? key;
+  put('npcs', { id: key }, { name, map_icon: x.npcs[key], person: d.npcNames[key] ? slug(name) : undefined });
   return key;
 };
-// The game's id when our records have it, else a slug of the name.
+// Keyed by the slug of the name, so learning the game's id later only fills `game_id`.
 const skill = (name: string) => {
-  const id = x.skills[name]?.id ?? slug(name);
   const rank = / (I|II|III|IV|V|VI)$/.exec(name);
-  put('skills', { id }, { name, rank: rank ? ROMAN[rank[1]] : undefined, image: x.skills[name]?.image });
+  const id = slug(rank ? `${name.slice(0, rank.index)} ${ROMAN[rank[1]]}` : name);
+  put('skills', { id }, { name, game_id: x.skills[name]?.id != null ? String(x.skills[name].id) : undefined, rank: rank ? ROMAN[rank[1]] : undefined, image: x.skills[name]?.image });
   return id;
 };
 const quest = (name: string) => {
-  const id = x.quests[name] ?? slug(name);
-  put('quests', { id }, { name });
+  const id = slug(name);
+  put('quests', { id }, { name, game_id: x.quests[name] });
   return id;
 };
 
@@ -134,7 +136,8 @@ const measuredRespawn = (name: string) => {
 for (const m of d.maps) {
   put('maps', { id: m.id }, {
     name: m.name, width: m.w, height: m.h, reduced_xp: m.xpZone === 'REDUCED' ? true : undefined, image: x.maps[m.id],
-    description: x.mapInfo[m.id]?.description, faction: faction(x.mapInfo[m.id]?.faction), blocked: x.mapInfo[m.id]?.blocked,
+    description: x.mapInfo[m.id]?.description, faction: faction(x.mapInfo[m.id]?.faction),
+    blocked: x.mapInfo[m.id]?.blocked, free: x.mapInfo[m.id]?.free,
   });
   for (const e of m.exits ?? []) {
     put('warps', { map: m.id, x: e.at[0], y: e.at[1], variant: '' }, { to_map: map(e.toId, e.to), min_level: e.minLevel });
@@ -352,7 +355,7 @@ for (const g of dialogs) {
   g.options.forEach((label: string, option: number) => {
     const next = g.next[option];
     const q = questOf.get(`${g.npc}|${g.id}`);
-    const qo = q && optionRows.find((r) => r.key.quest === q && r.set.label === label);
+    const qo = q ? optionRows.find((r) => r.key.quest === q && r.set.label === label) : undefined;
     put('dialog_options', { npc: g.npc, dialog: g.id, option }, {
       label, next: next && x.dialogs[`${g.npc}|${next}`] ? next : undefined,
       quest: qo ? q : undefined, choice: qo?.key.choice, quest_option: qo?.key.option,
@@ -398,18 +401,61 @@ if (report.length) console.log('Écarts avec ali-wiki :\n  ' + report.join('\n  
 if (questReport.length) console.log('Quêtes :\n  ' + questReport.join('\n  '));
 if (dry) process.exit(0);
 
+// Cell bitmaps grow as the maps are walked: ours are added to the live ones, a cell seen both ways stays blocked.
+const bits = (b64?: unknown) => (typeof b64 === 'string' ? Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)) : new Uint8Array(0));
+const orBits = (a?: unknown, b?: unknown) => {
+  const [x, y] = [bits(a), bits(b)];
+  return Uint8Array.from({ length: Math.max(x.length, y.length) }, (_, i) => (x[i] ?? 0) | (y[i] ?? 0));
+};
+const b64 = (bytes: Uint8Array) => (bytes.some((v) => v) ? btoa(String.fromCharCode(...bytes)) : undefined);
+function grownCells(row: Record<string, unknown>, set: Record<string, unknown>) {
+  const blocked = orBits(row.blocked, set.blocked);
+  const free = orBits(row.free, set.free).map((v, i) => v & ~(blocked[i] ?? 0));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of [['blocked', b64(blocked)], ['free', b64(free)]] as const) if (v && v !== row[k]) out[k] = v;
+  return out;
+}
+
+// The tools this import writes as. A field last changed by anyone else (a person in the admin, a partner) is theirs.
+const TOOLS = ['alidhan-tools', 'ali-wiki'];
+async function othersChanges() {
+  const fields = new Set<string>();
+  let before = Number.MAX_SAFE_INTEGER;
+  for (;;) {
+    const q = `recent=1&limit=1000&before=${before}&${TOOLS.map((t) => `not_source=${t}`).join('&')}`;
+    const r = await fetch(`${url}/v1/history?${q}`, { headers: { authorization: `Bearer ${token}` } });
+    if (!r.ok) throw new Error(`history: ${r.status}`);
+    const { changes } = (await r.json()) as { changes: { seq: number; tbl: string; key: string; field: string }[] };
+    for (const c of changes) fields.add(`${c.tbl}|${c.key}|${c.field}`);
+    if (changes.length < 1000) return fields;
+    before = changes[changes.length - 1].seq;
+  }
+}
+const same = (a: unknown, b: unknown) => (a === true ? 1 : a === false ? 0 : a) === (b === true ? 1 : b === false ? 0 : b);
+
 async function send(source: string, all: any[]) {
-  // Rows that already exist only get their missing fields filled: the import never overwrites a correction.
+  // Empty fields are filled, and our own values follow the game; a value someone else set is never overwritten,
+  // nor a row someone deleted.
   const live = ((await (await fetch(`${url}/v1/dump`)).json()) as any).tables as Record<string, Record<string, unknown>[]>;
   const schema: any = await (await fetch(`${url}/v1/schema`)).json();
+  const theirs = await othersChanges();
   const existing = new Map<string, Record<string, unknown>>();
   for (const [t, list] of Object.entries(live)) {
     for (const row of list) existing.set(t + JSON.stringify(Object.fromEntries(schema.tables[t].key.map((k: string) => [k, row[k]]))), row);
   }
   const todo = all.flatMap((o: any) => {
+    const id = `${o.table}|${JSON.stringify(schema.tables[o.table].key.map((k: string) => o.key[k]))}`;
     const row = existing.get(o.table + JSON.stringify(o.key));
-    if (!row) return [o];
-    const set = Object.fromEntries(Object.entries(o.set ?? {}).filter(([k]) => row[k] === null || row[k] === undefined));
+    if (!row) return theirs.has(`${id}|deleted`) ? [] : [o];
+    const set = Object.fromEntries(Object.entries(o.set ?? {}).filter(([k, v]) =>
+      row[k] === null || row[k] === undefined || (!same(row[k], v) && !theirs.has(`${id}|${k}`) && k !== 'blocked' && k !== 'free')));
+    // A field whose meaning depends on one that changes (a reward's target on its kind) is cleared with it.
+    for (const [f, def] of Object.entries<any>(schema.tables[o.table].fields)) {
+      if (def.refBy && def.refBy.field in set && !(f in (o.set ?? {})) && row[f] != null && !theirs.has(`${id}|${f}`)) set[f] = null;
+    }
+    if (o.table === 'maps') Object.assign(set, grownCells(row, o.set ?? {}));
+    // An NPC named in the admin, not in our export: its `person` comes from that name.
+    if (o.table === 'npcs' && row.person == null && typeof row.name === 'string' && row.name !== row.id) set.person = slug(row.name);
     // A cleared `to_check` means a person checked the row: set again only with a newly deduced value.
     if ('to_check' in set && !markChecks && Object.keys(set).length === 1) delete set.to_check;
     return Object.keys(set).length ? [{ ...o, set }] : [];
@@ -437,5 +483,28 @@ async function send(source: string, all: any[]) {
     }
   }
 }
+// The large NPC portrait is the small image under npcs/large/: written once the game has it and it is copied.
+async function portraits() {
+  const live = ((await (await fetch(`${url}/v1/dump`)).json()) as any).tables.npcs as Record<string, any>[];
+  const wanted = new Map<string, string>();
+  for (const n of live) {
+    if (n.portrait == null && typeof n.map_icon === 'string' && /^npcs\/(?!large\/)/.test(n.map_icon)) wanted.set(n.id, n.map_icon.replace(/^npcs\//, 'npcs/large/'));
+  }
+  const paths = [...new Set(wanted.values())];
+  const have = new Set<string>();
+  for (let i = 0; i < paths.length; i += 25) {
+    const r = await fetch(`${url}/v1/admin/images/copy`, {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ paths: paths.slice(i, i + 25) }),
+    });
+    if (!r.ok) return console.error('Portraits not copied:', r.status);
+    const body: any = await r.json();
+    for (const p of [...body.copied, ...body.present]) have.add(p);
+  }
+  return [...wanted].filter(([, p]) => have.has(p)).map(([id, portrait]) => ({ table: 'npcs', key: { id }, set: { portrait } }));
+}
+
 await send('alidhan-tools', ops);
+const portraitOps = await portraits();
+if (portraitOps?.length) await send('alidhan-tools', portraitOps);
 if (aliwiki.size) await send('ali-wiki', ordered(aliwiki));

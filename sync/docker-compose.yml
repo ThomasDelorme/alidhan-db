@@ -1,0 +1,21 @@
+# Sends the alidhan-tools sync server's records to the shared database (see run.mjs). Reads the sync server's
+# folder next to this one: its base, the recorder it serves and the store code the export needs.
+# .env holds DB_TOKEN, the `alidhan-sync` contributor's token.
+name: alidhan-dbsync
+
+services:
+  dbsync:
+    build: .
+    env_file: .env
+    environment:
+      DB_URL: ${DB_URL:-https://alidhan-db.heritier-de-lombre.workers.dev}
+      EVERY_MIN: ${EVERY_MIN:-10}
+    volumes:
+      - ../alidhan-sync/data:/sync-data
+      - ../alidhan-sync/public/alidhan-recorder.user.js:/tools/alidhan-recorder.user.js:ro
+      - ../alidhan-sync/server/store.js:/tools/alidhan-sync/server/store.js:ro
+    mem_limit: 512m
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: 5m, max-file: "2" }

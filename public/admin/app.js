@@ -40,7 +40,7 @@ const FIELD_LABELS = {
   created_at: 'Créé le', created_by: 'Créé par', updated_at: 'Modifié le', contributor: 'Modifié par',
   seq: 'N° de modification', deleted: 'Supprimé', question: 'Question', option: 'Option', correct: 'Bonne réponse',
   reward: 'N° de récompense', pool: 'Tirage au sort', repeatable: 'Répétable',
-  faction: 'Faction', blocked: 'Cases bloquées', requires_allegiance: 'Allégeance requise', max_upgrades: 'Améliorations max.',
+  faction: 'Faction', blocked: 'Cases bloquées', free: 'Cases libres', game_id: 'Id du jeu', person: 'Personnage', requires_allegiance: 'Allégeance requise', max_upgrades: 'Améliorations max.',
   gold_cost: 'Coût en or', need: 'N° de besoin', dialog: 'Dialogue', opens: 'Ouvre la conversation',
   next: 'Mène à', to_check: 'À vérifier', order: 'Ordre', variant_of: 'Rappel de', quest_option: 'Option de la quête',
 };
@@ -977,6 +977,12 @@ function summaryCards(table, row) {
     cards.push(card('Rôles', roles.length ? roles.map((r) => [h('span', { class: 'chip npc' }, display('npc_roles', 'role', r.role, r)), ' ']) : '—'));
     const sells = live('shop_items').filter((r) => r.npc === row.id).length;
     if (sells) cards.push(card('Objets vendus', sells));
+    // The same character placed elsewhere: the game gives each place its own id.
+    const others = row.person ? live('npcs').filter((n) => n.person === row.person && n.id !== row.id) : [];
+    if (others.length) {
+      cards.push(card('Aussi présent à', others.map((n, i) => [i ? ', ' : '',
+        h('a', { href: linkTo('npcs', n) }, n.map ? refLabel('maps', n.map) : n.id)])));
+    }
   }
   if (table === 'items') {
     cards.push(card('Lâché par', live('drops').filter((d) => d.item === row.id).length), card('Vendu par', live('shop_items').filter((d) => d.item === row.id).length));
@@ -1154,15 +1160,21 @@ function dialogTree(npc) {
 }
 
 // ── Carte ──
-/** Blocked cells of a map, from its base64 bitmap. */
-function blockedCells(map) {
-  if (!map.blocked || !map.width) return [];
-  const bytes = atob(map.blocked);
+/** Cells of a map in a base64 bitmap; with `unset`, the cells it leaves out. */
+function mapCells(map, b64, unset = false) {
+  if (!map.width) return [];
+  const bytes = b64 ? atob(b64) : '';
   const out = [];
-  for (let i = 0; i < bytes.length * 8 && i < map.width * map.height; i++) {
-    if (bytes.charCodeAt(i >> 3) & (1 << (i & 7))) out.push([i % map.width, Math.floor(i / map.width)]);
+  for (let i = 0; i < map.width * map.height; i++) {
+    if (!!(bytes.charCodeAt(i >> 3) & (1 << (i & 7))) !== unset) out.push([i % map.width, Math.floor(i / map.width)]);
   }
   return out;
+}
+/** Cells not seen yet: in neither bitmap. Only once the map has started being walked. */
+function unseenCells(map) {
+  if (!map.free) return [];
+  const seen = new Set([...mapCells(map, map.blocked), ...mapCells(map, map.free)].map(String));
+  return mapCells(map, null, true).filter((c) => !seen.has(String(c)));
 }
 /** Everything placed on a map, optionally for one variant only ('' = base map). */
 function onMap(mapId, variant = null) {
@@ -1213,8 +1225,11 @@ function mapPanel(map, { focus = [], compact = false } = {}) {
         backgroundImage: 'linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px)',
         backgroundSize: `calc(100% / ${W}) calc(100% / ${H})`,
       } }));
-      for (const [x, y] of blockedCells(map)) {
-        el.append(h('div', { class: 'blocked', style: { left: `${(x / W) * 100}%`, top: `${(y / H) * 100}%`, width: `${100 / W}%`, height: `${100 / H}%` } }));
+      const unseen = unseenCells(map);
+      for (const [cls, list] of [['blocked', mapCells(map, map.blocked)], ['unseen', unseen]]) {
+        for (const [x, y] of list) {
+          el.append(h('div', { class: cls, style: { left: `${(x / W) * 100}%`, top: `${(y / H) * 100}%`, width: `${100 / W}%`, height: `${100 / H}%` } }));
+        }
       }
       for (const c of cells.values()) {
         if (c.x < 0 || c.y < 0 || c.x >= W || c.y >= H) continue;
@@ -1247,6 +1262,7 @@ function mapPanel(map, { focus = [], compact = false } = {}) {
         h('div', { class: 'legend muted' },
           h('span', {}, h('span', { class: 'sw mob' }), ' monstre'), h('span', {}, h('span', { class: 'sw npc' }), ' PNJ'), h('span', {}, h('span', { class: 'sw warp' }), ' sortie'),
           map.blocked && h('span', {}, h('span', { class: 'sw blocked' }), ' case bloquée'),
+          unseen.length > 0 && h('span', {}, h('span', { class: 'sw unseen' }), ` pas encore vue (${unseen.length})`),
           variants.length > 0 && h('select', { class: 'variant', onchange: (e) => { variant = e.target.value; draw(); } },
             h('option', { value: '' }, 'Carte de base'), variants.map((v) => h('option', { value: v.variant, selected: v.variant === variant }, `Variante : ${v.variant}`))),
           h('span', {}, `Clic sur une sortie : la carte suivante ; sur une case : son contenu${compact ? '' : ' (Maj+clic pour une sortie)'}.`)),

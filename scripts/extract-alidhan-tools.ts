@@ -48,11 +48,10 @@ for (const r of all('respawns')) {
 const exclusive = [...new Set(all('dialogs').filter((d) => d.questChoices?.length > 1).map((d) => JSON.stringify([...d.questChoices].sort())))]
   .map((s) => JSON.parse(s) as string[]);
 
-// Map details the recorder keeps since 9.45: description, faction, blocked cells.
-const mapInfo: Record<string, { description?: string; faction?: string; blocked?: string }> = {};
+// Blocked and free cells, recorded since 9.48.
+const mapInfo: Record<string, { description?: string; faction?: string; blocked?: string; free?: string }> = {};
 for (const m of all('maps')) {
-  const e = { description: m.description || undefined, faction: m.faction || undefined, blocked: m.blocked || undefined };
-  if (e.description || e.faction || e.blocked) mapInfo[m.id] = e;
+  if (m.blocked || m.free) mapInfo[m.id] = { blocked: m.blocked || undefined, free: m.free || undefined };
 }
 // A warp shows the description and faction of the map it leads to.
 for (const m of all('maps')) {

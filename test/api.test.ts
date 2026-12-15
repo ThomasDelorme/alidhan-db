@@ -58,6 +58,10 @@ describe('reading', () => {
     expect(recent[0].seq).toBeGreaterThan(recent[1].seq);
     const older = (await call('GET', `/v1/history?recent=1&limit=1&before=${recent[1].seq}`, { token: bob.token })).body.changes;
     expect(older[0].seq).toBeLessThan(recent[1].seq);
+    await write(bob.token, [mob('loup', { name: 'Loup gris' })], 'ali-wiki');
+    const others = (await call('GET', '/v1/history?recent=1&not_source=alidhan-tools', { token: bob.token })).body.changes;
+    expect(others.some((c: any) => c.source === 'ali-wiki')).toBe(true);
+    expect(others.some((c: any) => c.source === 'alidhan-tools')).toBe(false);
   });
 
   it('history needs a token', async () => {
@@ -192,6 +196,17 @@ describe('writing', () => {
     expect(dangling.status).toBe(400);
     const blocked = await write(alice.token, [{ table: 'maps', key: { id: '900' }, set: { name: 'Test', blocked: 'not base64!' } }]);
     expect(blocked.body.error).toMatch(/Does not match/);
+    const cells = await write(alice.token, [{ table: 'maps', key: { id: '900' }, set: { name: 'Test', width: 4, height: 4, blocked: 'AgI=', free: 'ZQA=' } }]);
+    expect(cells.status).toBe(200);
+    const ids = await write(alice.token, [
+      { table: 'quests', key: { id: 'penurie-de-fer' }, set: { name: 'Pénurie de fer', game_id: '135' } },
+      { table: 'skills', key: { id: 'boule-de-feu-2' }, set: { name: 'Boule de feu II', game_id: '20' } },
+      { table: 'npcs', key: { id: 'arena:16' }, set: { name: 'Krachos', person: 'krachos' } },
+      { table: 'npcs', key: { id: 'arena:17' }, set: { name: 'Krachos', person: 'krachos' } },
+    ]);
+    expect(ids.status).toBe(200);
+    const badQuest = await write(alice.token, [{ table: 'quests', key: { id: 'Pénurie' }, set: { name: 'Pénurie' } }]);
+    expect(badQuest.status).toBe(400);
   });
 
   it('models choices, rewards by option and random rewards', async () => {

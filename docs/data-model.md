@@ -42,8 +42,10 @@ Prendre une sortie de carte coûte toujours 15 PM : c'est une règle du jeu, pas
 
 ## Identifiants
 
-- Quand le jeu donne un identifiant, on le prend : cartes, PNJ, quêtes, compétences.
-- Sinon, un slug du nom français : monstres (`araignee-chasseuse-jaune`), objets.
+- Quand le jeu donne un identifiant dès qu'on voit la chose, on le prend : cartes, PNJ, recettes.
+- Sinon, un slug du nom français : monstres (`araignee-chasseuse-jaune`), objets, quêtes (`penurie-de-fer`),
+  compétences (`boule-de-feu-2`, le rang en chiffres). L'id du jeu d'une quête ou d'une compétence, connu plus
+  tard, va dans `game_id` : la ligne ne change pas de clé.
 - Jamais un texte d'affichage comme `"Araignée chasseuse (jaune)"`.
 
 ## Colonnes communes
@@ -88,15 +90,17 @@ Petites listes gérées par les admins, pour que les trois outils emploient les 
 | `maps` | id du jeu | nom, description (celle qu'affiche une sortie qui y mène), zone, faction du territoire, largeur, hauteur, image, zone d'XP réduite (oui/non), cases bloquées |
 | `map_variants` | carte + variante (`hiver`, `automne`…) | image, déclencheur : événement, quête, ou inconnu |
 | `mobs` | slug nom + variante | nom, variante, description, niveau, PV, dégâts, danger, or lâché, temps de réapparition, image |
-| `npcs` | type + id du jeu (`questNpc:53`) | nom, description, carte, x, y, `map_icon`, `portrait` |
+| `npcs` | type + id du jeu (`questNpc:53`) | nom, description, carte, x, y, `map_icon`, `portrait`, `person` (slug du nom : le même personnage placé ailleurs, sous un autre id, a le même) |
 | `items` | slug du nom | voir ci-dessous |
-| `skills` | slug du nom (`boule-de-feu-2`) | nom, rang (I, II…), classe, type, description, coût en PA, coût en mana, recharge, portée, niveau minimum, nombre d'améliorations maximum, image |
-| `quests` | id du jeu | nom, description, niveau minimum, répétable, faction (quête réservée à ses membres) ; les gains sont dans `quest_rewards` |
+| `skills` | slug du nom (`boule-de-feu-2`) | id du jeu, nom, rang (I, II…), classe, type, description, coût en PA, coût en mana, recharge, portée, niveau minimum, nombre d'améliorations maximum, image |
+| `quests` | slug du nom (`penurie-de-fer`) | id du jeu, nom, description, niveau minimum, répétable, faction (quête réservée à ses membres) ; les gains sont dans `quest_rewards` |
 | `dialogs` | PNJ + id du dialogue | texte ; ouvre la conversation (oui/non) ; quête et étape pendant laquelle il est dit, donc qu'il termine (sans étape : le dialogue qui propose la quête) ; ordre à cette place ; dialogue dont il est le rappel |
 | `recipes` | id du jeu | objet obtenu, quantité, métier, grade, niveau, coût en PA, durée |
 
-Les cases bloquées (`blocked`) sont un masque de bits en base64 : un bit par case, la case (x, y) étant le
-bit n° y × largeur + x, rangé dans l'octet n° bit ÷ 8, bit de poids faible d'abord.
+Les cases bloquées (`blocked`) et libres (`free`) sont des masques de bits en base64 : un bit par case, la case (x, y)
+étant le bit n° y × largeur + x, rangé dans l'octet n° bit ÷ 8, bit de poids faible d'abord. Le jeu ne montre que les
+cases voisines du personnage : une carte se complète en la parcourant, et une case absente des deux n'a pas encore
+été vue.
 
 Un dialogue se lit à sa place : quête, étape, puis `order`. Un rappel (« Où sont mes 20 X ? », dit tant que
 l'étape n'est pas faite) porte `variant_of`, le dialogue qu'il répète, et prend sa place. Un dialogue atteint

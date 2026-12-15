@@ -56,8 +56,11 @@ export async function history(env: Env, url: URL): Promise<Response> {
   const limit = intParam(url, 'limit', 200, 1000) || 1;
   const before = intParam(url, 'before', Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
   let stmt: D1PreparedStatement;
+  // `not_source` (repeatable) leaves out what those tools sent: what people and partners changed.
+  const notSources = url.searchParams.getAll('not_source');
   if (url.searchParams.get('recent') === '1') {
-    stmt = env.DB.prepare('SELECT * FROM changes WHERE seq < ? ORDER BY seq DESC LIMIT ?').bind(before, limit);
+    const skip = notSources.length ? ` AND source NOT IN (${notSources.map(() => '?').join(', ')})` : '';
+    stmt = env.DB.prepare(`SELECT * FROM changes WHERE seq < ?${skip} ORDER BY seq DESC LIMIT ?`).bind(before, ...notSources, limit);
   } else if (tbl && key) {
     if (!TABLES[tbl]) throw new HttpError(404, `Unknown table: ${tbl}`);
     stmt = env.DB.prepare('SELECT * FROM changes WHERE tbl = ? AND key = ? ORDER BY seq DESC LIMIT ?').bind(tbl, key, limit);
