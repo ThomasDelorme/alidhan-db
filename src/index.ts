@@ -4,7 +4,7 @@ import { authenticate, rateLimit, type Env } from './auth';
 import { applyOps } from './write';
 import { contributors, dump, history, sync, table } from './read';
 import { createContributor, listContributors, revokeContributor, rotateToken, undo } from './admin';
-import { copyImages, imageStatus, putImage, serveImage } from './images';
+import { copyImages, copyNew, imagePathsOf, imageStatus, putImage, serveImage } from './images';
 
 async function route(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
@@ -42,7 +42,10 @@ async function route(req: Request, env: Env, ctx?: ExecutionContext): Promise<Re
       const body = await readJson(req);
       const source = body?.source ?? (caller.role === 'admin' ? 'admin' : undefined);
       if (typeof source !== 'string') throw new HttpError(400, '`source` is required: the tool sending the changes');
-      return json(await applyOps(env, caller, source, body?.ops));
+      const res = await applyOps(env, caller, source, body?.ops);
+      const images = imagePathsOf(body.ops);
+      if (images.length) ctx?.waitUntil(copyNew(env, images).catch((e) => console.error('image copy:', e)));
+      return json(res);
     }
     const caller = await authenticate(req, env, 'admin');
     if (path === '/v1/admin/contributors') return createContributor(env, await readJson(req));

@@ -263,6 +263,18 @@ describe('deleting', () => {
     expect(await row('mobs', 'id = ?', 'ent')).toMatchObject({ deleted: 0, level: 2 });
   });
 
+  it('moves a row as the admin page does: created at the new key and deleted at the old one, all or nothing', async () => {
+    await write(alice.token, [map('350'), map('99')]);
+    const at = (x: number, y: number) => ({ map: '350', x, y, variant: '' });
+    await write(alice.token, [{ table: 'warps', key: at(13, 15), set: { to_map: '99', to_x: 17, to_y: 0 } }]);
+    const move = (token: string) => write(token, [{ table: 'warps', key: at(12, 0), set: { to_map: '99', to_x: 17, to_y: 0 } }, { table: 'warps', key: at(13, 15), delete: true }]);
+    expect((await move(bob.token)).status).toBe(403);
+    expect(await row('warps', 'map = ? AND x = 12', '350')).toBeNull();
+    expect((await move(alice.token)).status).toBe(200);
+    expect(await row('warps', 'map = ? AND x = 12', '350')).toMatchObject({ y: 0, to_map: '99', to_x: 17, deleted: 0 });
+    expect(await row('warps', 'map = ? AND x = 13', '350')).toMatchObject({ deleted: 1 });
+  });
+
   it('refuses references to deleted rows', async () => {
     await write(alice.token, [mob('ent'), map('43')]);
     await write(alice.token, [{ table: 'mobs', key: { id: 'ent' }, delete: true }]);
@@ -338,6 +350,16 @@ describe('images', () => {
     expect(r.body).toMatchObject({ present: ['monsters/ent.png'], copied: [], failed: [] });
     const s = await call('POST', '/v1/admin/images/status', { token: root, body: { paths: ['monsters/ent.png', 'items/x.png'] } });
     expect(s.body).toMatchObject({ enabled: true, present: ['monsters/ent.png'], used_bytes: 4, objects: 1 });
+  });
+
+  it('copies the new image a write names, right away', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(new Uint8Array([137, 80, 78, 71]), { headers: { 'content-type': 'image/png' } }));
+    expect((await write(alice.token, [mob('ent', { image: 'monsters/fresh.png' })])).status).toBe(200);
+    for (let i = 0; i < 50 && !(await env.IMAGES.head('monsters/fresh.png')); i++) await new Promise((ok) => setTimeout(ok, 20));
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    fetchMock.mockRestore();
+    expect(await env.IMAGES.head('monsters/fresh.png')).not.toBeNull();
+    expect(urls).toEqual(['https://data.alidhan-renaissance.fr/img/monsters/fresh.png']);
   });
 });
 

@@ -49,12 +49,29 @@ async function usage(bucket: R2Bucket) {
 
 /** Copies the given paths that are not in R2 yet, as the game page would fetch them, and never past the quota. */
 export async function copyImages(env: Env, body: any): Promise<Response> {
-  const bucket = env.IMAGES;
-  if (!bucket) throw new HttpError(503, 'Image storage is not set up');
+  if (!env.IMAGES) throw new HttpError(503, 'Image storage is not set up');
   const paths = body?.paths;
   if (!Array.isArray(paths) || !paths.length || paths.length > MAX_COPIES || !paths.every(valid)) {
     throw new HttpError(400, `paths: 1 to ${MAX_COPIES} image paths like monsters/ent.png`);
   }
+  return json({ ok: true, ...(await copyPaths(env, env.IMAGES, paths)) });
+}
+
+const IMAGE_FIELDS = ['image', 'map_icon', 'portrait'];
+/** The image paths a batch of write ops sets. */
+export const imagePathsOf = (ops: unknown): string[] =>
+  Array.isArray(ops) ? ops.flatMap((op) => IMAGE_FIELDS.map((f) => op?.set?.[f])).filter(valid) : [];
+
+/** Copies the paths a write names that R2 lacks, without delaying its answer. */
+export async function copyNew(env: Env, paths: string[]): Promise<void> {
+  const bucket = env.IMAGES;
+  if (!bucket) return;
+  const todo: string[] = [];
+  for (const p of new Set(paths)) if (!(await bucket.head(p))) todo.push(p);
+  for (let i = 0; i < todo.length; i += MAX_COPIES) await copyPaths(env, bucket, todo.slice(i, i + MAX_COPIES));
+}
+
+async function copyPaths(env: Env, bucket: R2Bucket, paths: string[]) {
   const { keys, bytes } = await usage(bucket);
   let used = bytes;
   const limit = quota(env);
@@ -85,7 +102,7 @@ export async function copyImages(env: Env, body: any): Promise<Response> {
     used += f.data.byteLength;
     out.copied.push(f.path);
   }
-  return json({ ok: true, ...out, used_bytes: used, quota_bytes: limit });
+  return { ...out, used_bytes: used, quota_bytes: limit };
 }
 
 /** Stores one image sent as the raw body, as read from a player's browser by the image extension. Keeps an existing copy. */

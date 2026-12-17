@@ -12,8 +12,8 @@ const EVERY = Number(process.env.EVERY_MIN || 10) * 60_000;
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const node = (...args) => execFileSync('node', args, { stdio: ['ignore', 'pipe', 'inherit'], env: process.env, maxBuffer: 64 << 20 }).toString();
 
-// Images the database names but has no copy of: the Worker fetches them from the game. A path the game refuses
-// is tried again a day later.
+// Images the database names but has no copy of: the Worker fetches them from the game. It copies a new path as
+// soon as a write names it; this catches the rest. A path the game refuses is tried again a day later.
 const IMAGE_FIELDS = ['image', 'map_icon', 'portrait'];
 const PATH = /^(?:[\w-]+\/)*[\w.-]+\.(?:png|jpe?g|webp|gif)$/i;
 const refused = new Map();

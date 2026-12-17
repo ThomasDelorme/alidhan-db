@@ -78,7 +78,7 @@ modifications annulées est supprimée. La réponse liste ce qui a été sauté 
 
 ## Images
 
-Le jeu ne sert ses images qu'à sa propre page : le Worker en garde une copie dans R2 (`alidhan-images`), servie sous `/img/<chemin>` (ex. `/img/monsters/ent.png`). Un admin copie les images manquantes depuis la vue d'ensemble (« Images du jeu »), ou par `POST /v1/admin/images/copy` `{ "paths": [...] }` (25 au plus).
+Le jeu ne sert ses images qu'à sa propre page : le Worker en garde une copie dans R2 (`alidhan-images`), servie sous `/img/<chemin>` (ex. `/img/monsters/ent.png`). Une écriture qui nomme une image absente la fait copier aussitôt ; un admin copie les autres images manquantes depuis la vue d'ensemble (« Images du jeu »), ou par `POST /v1/admin/images/copy` `{ "paths": [...] }` (25 au plus).
 
 Garde-fous contre la facture (R2 est gratuit jusqu'à 10 Go) :
 

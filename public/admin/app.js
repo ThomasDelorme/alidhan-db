@@ -641,7 +641,11 @@ function recordView(table, key, prefill = {}, params = new URLSearchParams()) {
   const actions = h('div', { class: 'entry' });
   const errBox = h('div');
 
-  const dirtyFields = () => Object.keys(editable).filter((k) => !t.key.includes(k) || isNew)
+  // A row keyed by several fields (a warp by its map and cell) can be moved: a new key creates the row there and
+  // deletes the old one, in one write. An `id` stays put: other rows point to it.
+  const movable = !isNew && canWrite && !t.key.includes('id') && table !== 'lists';
+  const moved = () => movable && t.key.some((k) => (draft[k] ?? null) !== (original[k] ?? null));
+  const dirtyFields = () => Object.keys(editable).filter((k) => !t.key.includes(k) || isNew || movable)
     .filter((k) => (draft[k] ?? null) !== (original?.[k] ?? null) && !(typeof draft[k] === 'boolean' && (draft[k] ? 1 : 0) === original?.[k]));
 
   const drawForm = () => {
@@ -650,7 +654,7 @@ function recordView(table, key, prefill = {}, params = new URLSearchParams()) {
       const dirty = dirtyFields().includes(name);
       const lab = h('div', { class: 'lab' + (f.required || keyField ? ' req' : '') + (dirty ? ' dirty' : '') }, fieldLabel(name));
       let input;
-      if (keyField && !isNew) {
+      if (keyField && !isNew && !movable) {
         const link = refLink(table, name, draft[name], draft);
         const text = display(table, name, draft[name], draft) || (draft[name] === '' ? '(aucune)' : '—');
         input = h('div', { class: 'ro' }, link ? h('a', { href: link }, text) : text, ' ', name === 'id' ? '' : h('span', { class: 'mono muted' }, draft[name]));
@@ -666,6 +670,7 @@ function recordView(table, key, prefill = {}, params = new URLSearchParams()) {
         });
       }
       const hint = [];
+      if (keyField && movable) hint.push('Changer la clé déplace la ligne');
       if (keyField && isNew && f.pattern) hint.push(`Format : ${f.pattern === '^[a-z0-9]+(?:-[a-z0-9]+)*$' ? 'minuscules et tirets (ex. araignee-chasseuse-jaune)' : f.pattern}`);
       if (keyField && isNew && f.type === 'text' && !f.pattern && !f.ref && !f.list && !f.enum && !f.refBy) hint.push('Laisser vide pour « aucune »');
       if (f.type === 'datetime') hint.push('Date et heure ISO, en UTC');
@@ -711,6 +716,7 @@ function recordView(table, key, prefill = {}, params = new URLSearchParams()) {
   };
   async function save() {
     fill(errBox, );
+    if (moved()) return move();
     const set = Object.fromEntries(dirtyFields().filter((k) => !t.key.includes(k)).map((k) => [k, toApi(k)]));
     try {
       const r = await write([{ table, key: keyObj(), set }]);
@@ -718,6 +724,28 @@ function recordView(table, key, prefill = {}, params = new URLSearchParams()) {
       toast(r.changes ? `Enregistré (${r.changes} modification${r.changes > 1 ? 's' : ''})` : 'Rien n’a changé');
       const row = get(table, t.key.map((k) => keyObj()[k]));
       if (isNew && row) location.hash = linkTo(table, row);
+      else route();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  async function move() {
+    const to = keyObj();
+    const there = get(table, t.key.map((k) => to[k]));
+    if (there && !there.deleted) return fail(new Error('Une ligne existe déjà à cette clé : modifie-la, ou supprime-la d’abord.'));
+    const used = usages(table, original).reduce((n, u) => n + u.rows.length, 0);
+    if (used) return fail(new Error(`${used} ligne(s) dépendent de celle-ci : elle ne peut pas être déplacée.`));
+    const ok = await confirmBox('Déplacer cette ligne ?',
+      `La ligne est recréée à sa nouvelle clé, avec ses données, et l’ancienne est supprimée (elle reste dans l’historique).`, 'Déplacer', false);
+    if (!ok) return;
+    const set = Object.fromEntries(Object.keys(editable).filter((k) => !t.key.includes(k) && draft[k] != null).map((k) => [k, toApi(k)]));
+    if (there) set.deleted = false;
+    try {
+      await write([{ table, key: to, set }, { table, key: Object.fromEntries(t.key.map((k) => [k, original[k]])), delete: true }]);
+      await sync();
+      toast('Ligne déplacée');
+      const row = get(table, t.key.map((k) => to[k]));
+      if (row) location.hash = linkTo(table, row);
       else route();
     } catch (e) {
       fail(e);
