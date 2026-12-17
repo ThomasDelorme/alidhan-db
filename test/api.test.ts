@@ -62,6 +62,11 @@ describe('reading', () => {
     const others = (await call('GET', '/v1/history?recent=1&not_source=alidhan-tools', { token: bob.token })).body.changes;
     expect(others.some((c: any) => c.source === 'ali-wiki')).toBe(true);
     expect(others.some((c: any) => c.source === 'alidhan-tools')).toBe(false);
+    await write(bob.token, [mob('loup', { name: 'Loup noir' })], 'aika');
+    const people = (await call('GET', '/v1/history?recent=1&not_source=alidhan-tools&not_source=ali-wiki', { token: bob.token })).body.changes;
+    const sources = new Set(people.map((c: any) => c.source));
+    expect(sources.has('aika') && !sources.has('alidhan-tools') && !sources.has('ali-wiki')).toBe(true);
+    expect(people[0].seq).toBeGreaterThan(people[people.length - 1].seq);
   });
 
   it('history needs a token', async () => {

@@ -59,8 +59,15 @@ export async function history(env: Env, url: URL): Promise<Response> {
   // `not_source` (repeatable) leaves out what those tools sent: what people and partners changed.
   const notSources = url.searchParams.getAll('not_source');
   if (url.searchParams.get('recent') === '1') {
-    const skip = notSources.length ? ` AND source NOT IN (${notSources.map(() => '?').join(', ')})` : '';
-    stmt = env.DB.prepare(`SELECT * FROM changes WHERE seq < ?${skip} ORDER BY seq DESC LIMIT ?`).bind(before, ...notSources, limit);
+    // Every source but those, as ranges between them: read through changes_source_seq, not by scanning the table.
+    const ex = [...new Set(notSources)].sort();
+    const ranges = ex.length
+      ? ['source < ?', ...ex.slice(1).map(() => '(source > ? AND source < ?)'), 'source > ?'].join(' OR ') : '';
+    const bounds = ex.length ? [ex[0], ...ex.slice(1).flatMap((e, i) => [ex[i], e]), ex[ex.length - 1]] : [];
+    stmt = ex.length
+      ? env.DB.prepare(`SELECT * FROM changes INDEXED BY changes_source_seq WHERE seq < ? AND (${ranges}) ORDER BY seq DESC LIMIT ?`)
+        .bind(before, ...bounds, limit)
+      : env.DB.prepare('SELECT * FROM changes WHERE seq < ? ORDER BY seq DESC LIMIT ?').bind(before, limit);
   } else if (tbl && key) {
     if (!TABLES[tbl]) throw new HttpError(404, `Unknown table: ${tbl}`);
     stmt = env.DB.prepare('SELECT * FROM changes WHERE tbl = ? AND key = ? ORDER BY seq DESC LIMIT ?').bind(tbl, key, limit);

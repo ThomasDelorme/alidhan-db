@@ -104,9 +104,41 @@ const map = (id: string, name?: string) => {
   return String(id);
 };
 const item = (name: string, set: Record<string, unknown> = {}) => {
+  if (pieces.has(name)) return pieceOf(name).id;
   const id = slug(name);
   put('items', { id }, { name, image: x.items[name], ...set });
   return id;
+};
+// Equipment: each piece the extract found is its own item, `<name slug>-<code>`. A piece already in the database
+// under another id (bonuses changed by the game) keeps it: same game id, or the only row of that name with its image.
+// The live database, read once (D1 bills each row read).
+const live: Record<string, Record<string, any>[]> = url ? ((await (await fetch(`${url}/v1/dump`)).json()) as any).tables : {};
+const liveGear = (live.items ?? []).filter((r) => r.category === 'gear' && !r.deleted);
+const pieces = new Map<string, { id: string; image?: string; gameIds: string[]; [k: string]: any }[]>();
+for (const [name, list] of Object.entries<any[]>(x.gear ?? {})) {
+  const rowsOf = liveGear.filter((r) => r.name === name);
+  const ids = list.map((p) => `${slug(name)}-${p.code}`);
+  const taken = new Set(ids.filter((id) => rowsOf.some((r) => r.id === id)));
+  pieces.set(name, list.map((p, n) => {
+    let id = ids[n];
+    if (!taken.has(id)) {
+      const free = rowsOf.filter((r) => !taken.has(r.id) && !ids.includes(r.id));
+      const old = free.find((r) => r.game_id != null && p.gameIds.includes(`gear:${r.game_id}`))
+        ?? (list.filter((q) => q.image === p.image).length === 1 ? free.filter((r) => r.image === p.image) : []).find((_, i, a) => a.length === 1);
+      if (old) taken.add((id = old.id));
+    }
+    return { ...p, id };
+  }));
+}
+// The piece a name designates: the one with the game id or the image given, else the first, to check.
+const pieceOf = (name: string, hint: { image?: string; gameId?: string } = {}) => {
+  const list = pieces.get(name)!;
+  const found = (hint.gameId && list.find((p) => p.gameIds.includes(hint.gameId!)))
+    || (hint.image && list.filter((p) => p.image === hint.image).length === 1 && list.find((p) => p.image === hint.image));
+  return found ? { id: found.id } : {
+    id: list[0].id,
+    to_check: list.length > 1 ? `Plusieurs équipements s'appellent ${name} : ${list.map((p) => p.id).join(', ')}. Le premier est pris.` : undefined,
+  };
 };
 // The game gives an NPC placed in several maps one id per place: `person` (the slug of its name) links them.
 const npc = (key: string) => {
@@ -147,6 +179,23 @@ for (const m of d.maps) {
 }
 
 for (const i of d.items) {
+  if (pieces.has(i.name)) {
+    for (const p of pieces.get(i.name)!) {
+      put('items', { id: p.id }, {
+        name: i.name, image: p.image, description: p.description, category: listValue('item_categories', i.cat), slot: listValue('slots', i.slot),
+        weapon_type: listValue('weapon_types', i.type), class: listValue('classes', i.cls), level: p.level ?? i.level,
+        rarity: listValue('rarities', p.rarity ?? i.rarity), weight: p.weight ?? i.weight, sell_price: p.sell ?? i.sell, event: event(i.event),
+        edition: edition(i.event), requires_allegiance: x.itemInfo[i.name]?.requiresAllegiance,
+        game_id: p.gameIds.length === 1 ? p.gameIds[0].split(':')[1] : undefined,
+      });
+      for (const [stat, value] of Object.entries<number>(p.stats ?? {})) if (value) put('item_stats', { item: p.id, stat: listValue('stats', stat) }, { value });
+    }
+    for (const s of i.sold ?? []) {
+      const it = pieceOf(i.name, x.stockGear[s.npc]?.[i.name]);
+      put('shop_items', { npc: npc(s.npc), item: it.id }, { price: s.price, to_check: it.to_check });
+    }
+    continue;
+  }
   const id = item(i.name, {
     image: x.items[i.name], description: i.desc, category: listValue('item_categories', i.cat), slot: listValue('slots', i.slot),
     weapon_type: listValue('weapon_types', i.type), class: listValue('classes', i.cls), level: i.level,
@@ -193,7 +242,10 @@ for (const m of d.monsters) {
   for (const l of m.locs ?? []) {
     put('spawns', { mob: id, map: map(l.mapId, l.map), x: l.at[0], y: l.at[1], variant: '' }, { group_size: l.qty });
   }
-  for (const l of m.loot ?? []) put('drops', { mob: id, item: item(l.item) }, { event: event(l.event), edition: edition(l.event) });
+  for (const l of m.loot ?? []) {
+    const it = pieces.has(l.item) ? pieceOf(l.item) : { id: item(l.item) };
+    put('drops', { mob: id, item: it.id }, { event: event(l.event), edition: edition(l.event), to_check: it.to_check });
+  }
 }
 
 for (const n of d.npcs) {
@@ -204,6 +256,11 @@ for (const n of d.npcs) {
   });
   put('npc_roles', { npc: n.key, role: listValue('npc_roles', n.kind) });
   for (const s of n.stock ?? []) {
+    if (pieces.has(s.name)) {
+      const it = pieceOf(s.name, x.stockGear[n.key]?.[s.name]);
+      put('shop_items', { npc: n.key, item: it.id }, { price: s.price, to_check: it.to_check });
+      continue;
+    }
     const it = item(s.name, { level: s.level, rarity: listValue('rarities', s.rarity) });
     put('shop_items', { npc: n.key, item: it }, { price: s.price, variant: variantSold(n.key, s.name, it) });
   }
@@ -228,11 +285,15 @@ for (const s of d.skills) {
 for (const r of d.recipes) {
   // Recipes only seen in a teacher's list have no game id: job + result instead.
   r.id = r.id.startsWith('npc:') ? slug(`${r.job} ${r.result}`) : r.id;
+  const result = pieces.has(r.result) ? pieceOf(r.result, x.recipeGear[r.id]) : { id: item(r.result) };
   put('recipes', { id: r.id }, {
-    item: item(r.result), job: listValue('jobs', r.job), grade: listValue('job_grades', r.grade), level: r.level,
+    item: result.id, to_check: result.to_check, job: listValue('jobs', r.job), grade: listValue('job_grades', r.grade), level: r.level,
     ap_cost: r.ap, duration: r.duration,
   });
-  for (const g of r.ingredients ?? []) put('recipe_ingredients', { recipe: r.id, item: item(g.name) }, { quantity: g.qty });
+  for (const g of r.ingredients ?? []) {
+    const it = pieces.has(g.name) ? pieceOf(g.name) : { id: item(g.name) };
+    put('recipe_ingredients', { recipe: r.id, item: it.id }, { quantity: g.qty, to_check: it.to_check });
+  }
   for (const t of r.teachers ?? []) put('recipe_teachers', { recipe: r.id, npc: npc(t.npc) }, { price: t.price });
 }
 
@@ -267,9 +328,10 @@ for (const q of d.quests) {
     let need = 0;
     const cls = classOf(q.name, s.needs ?? []);
     for (const n of s.needs ?? []) {
+      const it = pieces.has(n.item) ? pieceOf(n.item) : { id: item(n.item) };
       put('quest_step_needs', { quest: id, step, need: need++ }, {
-        kind: 'item', target: item(n.item), quantity: n.qty, class: cls,
-        to_check: cls && `Classe déduite : ces besoins sont ceux qu'ali-wiki donne pour un ${cls}.`,
+        kind: 'item', target: it.id, quantity: n.qty, class: cls,
+        to_check: [cls && `Classe déduite : ces besoins sont ceux qu'ali-wiki donne pour un ${cls}.`, it.to_check].filter(Boolean).join(' ') || undefined,
       });
     }
     for (const k of s.kills ?? []) {
@@ -289,7 +351,10 @@ for (const q of d.quests) {
       put('quest_rewards', { quest: id, reward: reward++ }, { kind: f, quantity: v, ...where });
     }
     for (const [list, questItem] of [[r.items, false], [r.received, true]] as const) {
-      for (const i of list ?? []) put('quest_rewards', { quest: id, reward: reward++ }, { kind: 'item', target: item(i.item), quantity: i.qty, quest_item: questItem, ...where });
+      for (const i of list ?? []) {
+        const it = pieces.has(i.item) ? pieceOf(i.item) : { id: item(i.item) };
+        put('quest_rewards', { quest: id, reward: reward++ }, { kind: 'item', target: it.id, quantity: i.qty, quest_item: questItem, to_check: it.to_check, ...where });
+      }
     }
     for (const o of r.other ?? []) {
       const sk = /comp[ée]tence\s+(.+)$/i.exec(o);
@@ -437,14 +502,14 @@ async function othersChanges() {
 }
 const same = (a: unknown, b: unknown) => (a === true ? 1 : a === false ? 0 : a) === (b === true ? 1 : b === false ? 0 : b);
 
-async function send(source: string, all: any[]) {
+async function send(source: string, all: any[], fresh = false) {
   // Empty fields are filled, and our own values follow the game; a field someone else changed is never written again,
   // even emptied, nor a row someone deleted.
-  const live = ((await (await fetch(`${url}/v1/dump`)).json()) as any).tables as Record<string, Record<string, unknown>[]>;
+  const tables = fresh ? ((await (await fetch(`${url}/v1/dump`)).json()) as any).tables as Record<string, Record<string, unknown>[]> : live;
   const schema: any = await (await fetch(`${url}/v1/schema`)).json();
   const theirs = await othersChanges();
   const existing = new Map<string, Record<string, unknown>>();
-  for (const [t, list] of Object.entries(live)) {
+  for (const [t, list] of Object.entries(tables)) {
     for (const row of list) existing.set(t + JSON.stringify(Object.fromEntries(schema.tables[t].key.map((k: string) => [k, row[k]]))), row);
   }
   const todo = all.flatMap((o: any) => {
@@ -495,9 +560,8 @@ async function send(source: string, all: any[]) {
 }
 // The large NPC portrait is the small image under npcs/large/: written once the game has it and it is copied.
 async function portraits() {
-  const live = ((await (await fetch(`${url}/v1/dump`)).json()) as any).tables.npcs as Record<string, any>[];
   const wanted = new Map<string, string>();
-  for (const n of live) {
+  for (const n of live.npcs ?? []) {
     if (n.portrait == null && typeof n.map_icon === 'string' && /^npcs\/(?!large\/)/.test(n.map_icon)) wanted.set(n.id, n.map_icon.replace(/^npcs\//, 'npcs/large/'));
   }
   const paths = [...new Set(wanted.values())];
@@ -517,4 +581,4 @@ async function portraits() {
 await send('alidhan-tools', ops);
 const portraitOps = preview ? [] : await portraits();
 if (portraitOps?.length) await send('alidhan-tools', portraitOps);
-if (aliwiki.size) await send('ali-wiki', ordered(aliwiki));
+if (aliwiki.size) await send('ali-wiki', ordered(aliwiki), true);

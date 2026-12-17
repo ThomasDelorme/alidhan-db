@@ -91,7 +91,7 @@ Petites listes gérées par les admins, pour que les trois outils emploient les 
 | `map_variants` | carte + variante (`hiver`, `automne`…) | image, déclencheur : événement, quête, ou inconnu |
 | `mobs` | slug nom + variante | nom, variante, description, niveau, PV, dégâts, danger (déconseillé : le jeu le calcule selon le niveau de celui qui regarde ; alidhan-tools le laisse vide), or lâché, temps de réapparition, image |
 | `npcs` | type + id du jeu (`questNpc:53`) | nom, description, carte, x, y, `map_icon`, `portrait`, `person` (slug du nom : le même personnage placé ailleurs, sous un autre id, a le même) |
-| `items` | slug du nom | voir ci-dessous |
+| `items` | slug du nom ; un équipement : slug du nom + code (`insigne-du-conscrit-ufbw`) | voir ci-dessous |
 | `skills` | slug du nom (`boule-de-feu-2`) | id du jeu, nom, rang (I, II…), classe, type, description, coût en PA, coût en mana, recharge, portée, niveau minimum, nombre d'améliorations maximum, image |
 | `quests` | slug du nom (`penurie-de-fer`) | id du jeu, nom, description, niveau minimum, répétable, faction (quête réservée à ses membres) ; les gains sont dans `quest_rewards` |
 | `dialogs` | PNJ + id du dialogue | texte ; ouvre la conversation (oui/non) ; quête et étape pendant laquelle il est dit, donc qu'il termine (sans étape : le dialogue qui propose la quête) ; ordre à cette place ; dialogue dont il est le rappel |
@@ -129,20 +129,28 @@ plutôt que de les fusionner (voir questions ouvertes).
 | `effect` | pour un consommable : texte (« Rend 160 points de vie ») |
 | `requires_allegiance` | il faut avoir rejoint une faction pour le porter |
 
-Un même objet peut exister en plusieurs versions sous le même nom : le Bandeau et le Bouclier léger sont bleus,
-verts ou rouges selon la faction (« Modèle cartellois »), l'Insigne du conscrit change aussi de bonus, l'Armure du
-conscrit a une version homme et une version femme. Chaque version est une ligne de `item_variants` (objet +
-version, ex. `bouclier-leger` + `vert`) avec sa faction, son image, sa description et, s'ils changent, son niveau,
-sa rareté, son poids et son prix de revente ; si ses bonus changent, ils sont tous dans `item_variant_stats` et
-remplacent ceux de l'objet. Le reste est celui de l'objet.
+Un objet, un consommable, une ressource ou un objet de quête n'a qu'un exemplaire par nom : son id est le slug
+de son nom (`ailes-de-mouche`).
 
-Une version se repère à son image ou à sa description : deux relevés du même nom avec une autre image ou une
-autre description sont deux versions. Elle prend le nom de ce que son image ajoute (`bouclier_leger_vert` →
-`vert`) ; à image égale, celui de la faction que nomme sa description (`vert-cartel`), sinon un numéro.
+Un équipement, lui, peut partager son nom avec d'autres : l'Insigne du conscrit existe pour chaque faction et avec
+plusieurs bonus, l'Armure du conscrit en homme et en femme, sous la même description. Chaque pièce est donc un
+objet à part, dont l'id est calculé à partir d'elle seule, sans regarder si une autre porte le même nom :
 
-Ce qui nomme un objet (butin, récompense, recette) nomme l'objet ; un marchand (`shop_items`), un butin
-(`drops`) ou une récompense (`quest_rewards`) qui donne une version précise l'indique dans `variant`. Sans
-version, une récompense donne celle de la faction du joueur.
+- **id** = slug du nom + un code de 4 caractères tiré de son image et de ses bonus de base
+  (`armure-du-conscrit-z7ct`). Deux relevés de la même pièce donnent le même code, quel que soit le joueur.
+- Un relevé sans bonus (la liste d'un marchand) rejoint la seule pièce de ce nom qui a son image ; sans pièce,
+  il en crée une, au code tiré de l'image seule.
+- **`game_id`** : le numéro du modèle de la pièce dans le jeu (`GearTemplate:465` → `465`), quand on l'a vu
+  (marchand, recette). L'inventaire ne donne que l'exemplaire du joueur, jamais son modèle.
+- L'id ne change plus une fois donné. Si le jeu change les bonus d'une pièce, son nouveau code retrouve la ligne
+  existante : même `game_id`, même exemplaire vu avant et après, ou seule ligne de ce nom avec cette image.
+
+Un objet n'est créé qu'à partir d'un relevé où on le voit en entier (inventaire, coffre, marchand, recette,
+enchères), jamais depuis un butin ou une récompense qui ne donne que son nom. Ce qui nomme un équipement (butin,
+récompense, besoin de quête, ingrédient) pointe vers la pièce que désigne son numéro ou son image ; sans ces
+indices et s'il y a plusieurs pièces de ce nom, vers la première, à vérifier (`to_check` liste les autres).
+
+`item_variants` et `item_variant_stats` ne servent plus aux équipements (chaque version est une pièce).
 
 Les bonus vont dans `item_stats` : une ligne par objet et par stat, seulement quand le bonus n'est pas nul.
 

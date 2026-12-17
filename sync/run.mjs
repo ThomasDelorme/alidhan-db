@@ -25,8 +25,13 @@ const api = async (method, path, body) => {
   if (!r.ok) throw new Error(`${path}: ${r.status}`);
   return r.json();
 };
+// Only when the database changed since the last look: an unchanged dump answers 304 without reading the tables.
+let seen = null;
 async function copyImages() {
-  const { tables } = await api('GET', '/v1/dump');
+  const r = await fetch(`${process.env.DB_URL}/v1/dump`, { headers: seen ? { 'if-none-match': seen } : {} });
+  if (r.status === 304) return;
+  if (!r.ok) throw new Error(`/v1/dump: ${r.status}`);
+  const { tables } = await r.json();
   const paths = new Set();
   for (const rows of Object.values(tables)) for (const r of rows) for (const f of IMAGE_FIELDS) if (typeof r[f] === 'string' && r[f].length <= 300 && PATH.test(r[f])) paths.add(r[f]);
   const { present } = await api('POST', '/v1/admin/images/status', { paths: [...paths] });
@@ -39,6 +44,7 @@ async function copyImages() {
     for (const f of res.failed) refused.set(f.path, Date.now());
   }
   if (todo.length) log(`images: ${copied} copied, ${todo.length - copied} refused by the game`);
+  seen = r.headers.get('etag');
 }
 
 let sent = null;

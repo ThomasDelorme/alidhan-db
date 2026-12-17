@@ -80,6 +80,54 @@ for (const i of all('items')) {
     stats: v.characteristics ? Object.fromEntries(Object.entries<number>(v.characteristics).filter(([, n]) => n)) : undefined,
   }));
 }
+// Equipment: one piece per image and bonuses, each its own item `<name slug>-<code>`, the code computed from the
+// piece alone. A sighting without bonuses (a shop's list) joins the only piece with its image; two pieces sharing a
+// copy of the player's (same instance id, recorder 9.61) are one piece whose bonuses changed: it keeps its first code.
+const bonusKey = (stats?: Record<string, number>) => Object.entries(stats ?? {}).filter(([, n]) => n).sort().map(([k, n]) => `${k}=${n}`).join(',');
+const gearCode = (image: string, stats?: Record<string, number>) => {
+  let h = 0x811c9dc5;
+  for (const c of `${image}|${bonusKey(stats)}`) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+  return (h % 36 ** 4).toString(36).padStart(4, '0');
+};
+const gear: Record<string, any[]> = {};
+for (const i of all('items')) {
+  if (i.category !== 'gear') continue;
+  const seen = Object.entries<any>(i.versions ?? {});
+  const list = (seen.length ? seen : [['', i]]).map(([key, v]) => ({ ...v, keyed: key.split('|').length > 2 }))
+    .filter((v) => path(v.image)).sort((a, b) => (a.firstSeen ?? 0) - (b.firstSeen ?? 0));
+  const pieces: any[] = [];
+  const add = (p: any, v: any) => {
+    for (const [k, x] of Object.entries(v)) if (x != null && !['firstSeen', 'gameIds', 'otherIds', 'keyed'].includes(k)) p[k] = x;
+    for (const id of v.gameIds ?? []) p.gameIds.add(id);
+    if (v.keyed) for (const id of v.otherIds ?? []) if (/^Gear:/.test(id)) p.copies.add(id);
+  };
+  for (const v of list.filter((v) => v.characteristics)) {
+    const code = gearCode(path(v.image)!, v.characteristics);
+    let p = pieces.find((q) => q.codes.has(code) || (v.keyed && (v.otherIds ?? []).some((id: string) => q.copies.has(id))));
+    if (!p) pieces.push((p = { code, codes: new Set(), gameIds: new Set(), copies: new Set(), firstSeen: v.firstSeen }));
+    p.codes.add(code);
+    add(p, v);
+  }
+  for (const v of list.filter((v) => !v.characteristics)) {
+    const same = pieces.filter((q) => q.image === v.image);
+    if (same.length === 1) add(same[0], v);
+    else if (!same.length) {
+      const p = { code: gearCode(path(v.image)!), codes: new Set(), gameIds: new Set(), copies: new Set(), firstSeen: v.firstSeen };
+      add(p, v);
+      pieces.push(p);
+    }
+  }
+  if (pieces.length) gear[i.name] = pieces.map((p) => ({
+    code: p.code, image: path(p.image), description: p.description, level: p.level, rarity: p.rarity, weight: p.weight, sell: p.sellValue,
+    stats: p.characteristics ? Object.fromEntries(Object.entries<number>(p.characteristics).filter(([, n]) => n)) : undefined,
+    gameIds: [...p.gameIds].filter((id: string) => /^gear:/.test(id)),
+  }));
+}
+// What a shop or a recipe shows of the equipment it names: its image and, from recorder 9.59, its game id.
+const stockGear: Record<string, Record<string, { image?: string; gameId?: string }>> = {};
+for (const n of all('npcs')) for (const s of n.stock ?? []) if (s.gameId || path(s.image)) (stockGear[n.key] ??= {})[s.name] = { image: path(s.image), gameId: s.gameId };
+const recipeGear: Record<string, { image?: string; gameId?: string }> = {};
+for (const r of all('recipes')) recipeGear[r.id] = { image: path(r.image), gameId: r.resultGameId };
 const itemInfo: Record<string, { requiresAllegiance?: boolean }> = {};
 for (const i of all('items')) if (typeof i.requiresAllegiance === 'boolean') itemInfo[i.name] = { requiresAllegiance: i.requiresAllegiance };
 const skillInfo: Record<string, { maxUpgrades?: number }> = {};
@@ -140,6 +188,6 @@ for (const e of all('ext')) {
   for (const o of e.data.options) if (o.needs?.length) (classNeeds[e.id] ??= {})[o.label] = o.needs.map((n: any) => ({ item: n.item, qty: n.qty }));
 }
 
-const extras = { maps, mobs, npcs, items, skills, quests, respawn, exclusive, mapInfo, itemInfo, skillInfo, stockImages, itemVersions, teleports, dialogs, dialogIds: Object.fromEntries(idOf), classNeeds };
+const extras = { maps, mobs, npcs, items, skills, quests, respawn, exclusive, mapInfo, itemInfo, skillInfo, stockImages, itemVersions, gear, stockGear, recipeGear, teleports, dialogs, dialogIds: Object.fromEntries(idOf), classNeeds };
 writeFileSync(out, JSON.stringify(extras, null, 1));
 console.log(Object.fromEntries(Object.entries(extras).map(([k, v]) => [k, Object.keys(v).length])));

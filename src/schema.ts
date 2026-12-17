@@ -117,7 +117,7 @@ export const TABLES: Record<string, Table> = {
   items: {
     key: ['id'], write: 'contributor', content: true,
     fields: {
-      id: slug(), name: text({ required: true }), description: long(), image: text(), category: list('item_categories'),
+      id: slug(), game_id: gameId(), name: text({ required: true }), description: long(), image: text(), category: list('item_categories'),
       slot: list('slots'), weapon_type: list('weapon_types'), class: list('classes'), level: nat(), rarity: list('rarities'),
       weight: nat(), sell_price: nat(), effect: text(), requires_allegiance: { type: 'bool' },
     },

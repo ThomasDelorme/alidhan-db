@@ -106,12 +106,13 @@ Changer le schéma : modifier `src/schema.ts`, puis écrire la migration `migrat
 - API : https://alidhan-db.heritier-de-lombre.workers.dev (par exemple `/v1/schema`)
 - Base D1 `alidhan-db`, en Europe de l'Ouest
 
-Mettre en ligne une nouvelle version, avec un jeton d'API Cloudflare (`wrangler login` ne marche pas dans Docker) :
+Mettre en ligne une nouvelle version, avec un jeton d'API Cloudflare (`wrangler login` ne marche pas dans Docker). `run.sh` le prend dans `CLOUDFLARE_API_TOKEN`, sinon dans le trousseau macOS (service `alidhan-cloudflare-token`) :
 
 ```sh
-export CLOUDFLARE_API_TOKEN=...
 ./run.sh npm run deploy        # migrations en attente, puis Worker
 ```
+
+Ranger le jeton dans le trousseau, une fois : `security add-generic-password -U -a alidhan -s alidhan-cloudflare-token -w`
 
 Créer un admin directement dans la base (seulement pour le premier ; les autres passent par l'API) :
 
