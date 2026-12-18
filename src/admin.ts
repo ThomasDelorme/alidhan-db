@@ -70,6 +70,7 @@ interface Change {
   field: string;
   old: Value;
   new: Value;
+  import: number | null;
 }
 
 /**
@@ -139,6 +140,11 @@ export async function undo(env: Env, body: any, caller: Caller): Promise<Respons
   });
   if (!ops.length) return json({ ok: true, reverted: 0, skipped });
   if (ops.length > MAX_OPS) throw new HttpError(400, `More than ${MAX_OPS} rows to revert; undo in smaller ranges with since`);
-  const result = await applyOps(env, caller, 'admin', ops, { bypassOwnership: true });
+  // Undoing a correction lets the field follow the imports again; undoing an import is a person's decision.
+  const undone = new Map<string, boolean>();
+  for (const c of changes) undone.set(`${c.tbl}|${c.key}|${c.field === '*' ? 'deleted' : c.field}`, c.import === 1);
+  const result = await applyOps(env, caller, 'admin', ops, {
+    bypassOwnership: true, importOf: (tbl, key, field) => undone.get(`${tbl}|${key}|${field}`) === false,
+  });
   return json({ ...result, reverted: ops.length, skipped });
 }

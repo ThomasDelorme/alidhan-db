@@ -246,3 +246,7 @@ p.bad { color: var(--bad); }
 .dialog .leadin { margin: 4px 0 6px; padding-bottom: 6px; border-bottom: 1px dashed var(--line); }
 .versions { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
 .card.version { display: flex; gap: 10px; padding: 10px; color: inherit; text-decoration: none; }
+.section tr.dirty td:last-child { color: var(--hi); font-weight: bold; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.pair-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }

@@ -89,11 +89,28 @@ const gearCode = (image: string, stats?: Record<string, number>) => {
   for (const c of `${image}|${bonusKey(stats)}`) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
   return (h % 36 ** 4).toString(36).padStart(4, '0');
 };
+// A recipe shows its result's name and image (and, from recorder 9.59, its game id): a sighting without bonuses too.
+const recipeResults = new Map<string, any[]>();
+for (const r of all('recipes')) {
+  if (r.category === 'gear' && r.result && path(r.image)) {
+    recipeResults.set(r.result, [...(recipeResults.get(r.result) ?? []), { image: r.image, gameIds: r.resultGameId ? [r.resultGameId] : [], firstSeen: r.firstSeen }]);
+  }
+}
+// A shop's stock lists models: its id, `gameId` from 9.59, before that the raw `id` of the line.
+const stockId = (s: any) => s.gameId ?? (s.id != null && s.kind ? `${s.kind}:${s.id}` : undefined);
+const shopGear = new Map<string, any[]>();
+for (const n of all('npcs')) {
+  for (const s of n.stock ?? []) {
+    if (s.kind === 'gear' && stockId(s) && path(s.image)) shopGear.set(s.name, [...(shopGear.get(s.name) ?? []), { image: s.image, gameIds: [stockId(s)], firstSeen: n.firstSeen }]);
+  }
+}
 const gear: Record<string, any[]> = {};
 for (const i of all('items')) {
   if (i.category !== 'gear') continue;
-  const seen = Object.entries<any>(i.versions ?? {});
-  const list = (seen.length ? seen : [['', i]]).map(([key, v]) => ({ ...v, keyed: key.split('|').length > 2 }))
+  const versions = Object.entries<any>(i.versions ?? {});
+  const seen: [string, any][] = [...(versions.length ? versions : [['', i]]) as [string, any][],
+    ...[...(recipeResults.get(i.name) ?? []), ...(shopGear.get(i.name) ?? [])].map((v): [string, any] => ['recipe', v])];
+  const list = seen.map(([key, v]) => ({ ...v, keyed: key.split('|').length > 2 }))
     .filter((v) => path(v.image)).sort((a, b) => (a.firstSeen ?? 0) - (b.firstSeen ?? 0));
   const pieces: any[] = [];
   const add = (p: any, v: any) => {
@@ -125,11 +142,18 @@ for (const i of all('items')) {
 }
 // What a shop or a recipe shows of the equipment it names: its image and, from recorder 9.59, its game id.
 const stockGear: Record<string, Record<string, { image?: string; gameId?: string }>> = {};
-for (const n of all('npcs')) for (const s of n.stock ?? []) if (s.gameId || path(s.image)) (stockGear[n.key] ??= {})[s.name] = { image: path(s.image), gameId: s.gameId };
+for (const n of all('npcs')) for (const s of n.stock ?? []) if (stockId(s) || path(s.image)) (stockGear[n.key] ??= {})[s.name] = { image: path(s.image), gameId: stockId(s) };
 const recipeGear: Record<string, { image?: string; gameId?: string }> = {};
 for (const r of all('recipes')) recipeGear[r.id] = { image: path(r.image), gameId: r.resultGameId };
-const itemInfo: Record<string, { requiresAllegiance?: boolean }> = {};
-for (const i of all('items')) if (typeof i.requiresAllegiance === 'boolean') itemInfo[i.name] = { requiresAllegiance: i.requiresAllegiance };
+type ItemInfo = { requiresAllegiance?: boolean; linkBehaviour?: string; upgradeCost?: number };
+const itemInfo: Record<string, ItemInfo> = {};
+for (const i of all('items')) {
+  const info: ItemInfo = {};
+  if (typeof i.requiresAllegiance === 'boolean') info.requiresAllegiance = i.requiresAllegiance;
+  if (typeof i.linkBehaviour === 'string') info.linkBehaviour = i.linkBehaviour;
+  if (Number.isInteger(i.upgradeCost)) info.upgradeCost = i.upgradeCost;
+  if (Object.keys(info).length) itemInfo[i.name] = info;
+}
 const skillInfo: Record<string, { maxUpgrades?: number }> = {};
 for (const s of all('skills')) if (s.maxUpgrades) skillInfo[s.name] = { maxUpgrades: s.maxUpgrades };
 // Shops: the image of what each NPC sells tells which version of an item it is.
@@ -141,23 +165,23 @@ for (const n of all('npcs')) {
 }
 
 // Dialogues. The same words from the same NPC are one dialogue, whatever their numbers (event counters) or the answers
-// offered (the game offers only what you carry): it keeps the id of the first one seen, the latest text and every answer.
+// offered (the game offers only what you carry); it keeps the latest text and every answer. Its id is the one the
+// shared database gives its words, the same whoever saw it and in whatever order.
 const plain = (html: string) => html.replace(/<br\s*\/?>|<\/p>/gi, '\n').replace(/<[^>]+>/g, '')
   .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0*39;/g, "'")
   .split('\n').map((l) => l.replace(/[ \t\r]+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
-const hash = (s: string) => {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
-  return h.toString(36);
-};
 const raw = all('dialogs').filter((r) => plain(r.dialog ?? ''))
   .sort((a, b) => (a.firstSeen ?? a.lastSeen) - (b.firstSeen ?? b.lastSeen) || a.lastSeen - b.lastSeen);
 const idOf = new Map<string, string>();
-const firstOf = new Map<string, string>();
-for (const r of raw) {
-  const words = `${r.npcKey}\u0001${plain(r.dialog).replace(/\d+/g, '#')}`;
-  if (!firstOf.has(words)) firstOf.set(words, hash(`${words}\u0001${(r.options ?? []).map((o: any) => o.message).join('\u0001')}`));
-  idOf.set(r.key, firstOf.get(words)!);
+const dbUrl = process.env.DB_URL ?? 'https://alidhan-db.heritier-de-lombre.workers.dev';
+for (let i = 0; i < raw.length; i += 1000) {
+  const chunk = raw.slice(i, i + 1000);
+  const r = await fetch(`${dbUrl}/v1/dialog-ids`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ texts: chunk.map((d) => d.dialog) }),
+  });
+  if (!r.ok) throw new Error(`dialog-ids: ${r.status} ${await r.text()}`);
+  const { ids } = (await r.json()) as { ids: string[] };
+  chunk.forEach((d, n) => idOf.set(d.key, ids[n]));
 }
 const dialogs: Record<string, any> = {};
 const nextOf = new Map<string, Map<string, string>>();
@@ -165,15 +189,18 @@ for (const r of raw.sort((a, b) => a.lastSeen - b.lastSeen)) {
   const key = `${r.npcKey}|${idOf.get(r.key)}`;
   const prev = dialogs[key];
   const options: string[] = prev ? [...prev.options] : [];
+  const optionIds: Record<string, string> = { ...prev?.optionIds };
   const next = nextOf.get(key) ?? nextOf.set(key, new Map()).get(key)!;
   for (const o of r.options ?? []) {
     if (!options.includes(o.message)) options.push(o.message);
+    if (o.id != null) optionIds[o.message] = String(o.id);
     const to = r.next?.find((x: any) => x.optionId === o.id)?.to;
     if (to && idOf.has(to)) next.set(o.message, idOf.get(to)!);
   }
+  const stepId = (r.options ?? []).find((o: any) => o.stepId != null)?.stepId;
   dialogs[key] = {
     npc: r.npcKey, id: idOf.get(r.key), text: plain(r.dialog), opens: (r.via ?? []).includes('Début de la conversation') || prev?.opens,
-    options, next: {},
+    options, optionIds, stepId: stepId != null ? String(stepId) : prev?.stepId, next: {},
   };
 }
 for (const [key, g] of Object.entries(dialogs)) {
@@ -188,6 +215,18 @@ for (const e of all('ext')) {
   for (const o of e.data.options) if (o.needs?.length) (classNeeds[e.id] ??= {})[o.label] = o.needs.map((n: any) => ({ item: n.item, qty: n.qty }));
 }
 
-const extras = { maps, mobs, npcs, items, skills, quests, respawn, exclusive, mapInfo, itemInfo, skillInfo, stockImages, itemVersions, gear, stockGear, recipeGear, teleports, dialogs, dialogIds: Object.fromEntries(idOf), classNeeds };
+// The game ids each item name was seen with (`potion:133`), from inventories, shops, auctions and recipes.
+const itemIds: Record<string, string[]> = {};
+const addId = (name: string, id?: string) => {
+  if (name && id && /^(gear|potion|object|questObject):\d+$/.test(id) && !(itemIds[name] ??= []).includes(id)) itemIds[name].push(id);
+};
+for (const i of all('items')) for (const v of [i, ...Object.values<any>(i.versions ?? {})]) for (const id of v.gameIds ?? []) addId(i.name, id);
+for (const n of all('npcs')) for (const s of n.stock ?? []) addId(s.name, stockId(s));
+for (const r of all('recipes')) {
+  addId(r.result, r.resultGameId);
+  for (const g of r.ingredients ?? []) addId(g.name, g.gameId);
+}
+
+const extras = { itemIds, maps, mobs, npcs, items, skills, quests, respawn, exclusive, mapInfo, itemInfo, skillInfo, stockImages, itemVersions, gear, stockGear, recipeGear, teleports, dialogs, dialogIds: Object.fromEntries(idOf), classNeeds };
 writeFileSync(out, JSON.stringify(extras, null, 1));
 console.log(Object.fromEntries(Object.entries(extras).map(([k, v]) => [k, Object.keys(v).length])));

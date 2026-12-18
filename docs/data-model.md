@@ -79,35 +79,59 @@ Petites listes gérées par les admins, pour que les trois outils emploient les 
 | `job_grades` | DEBUTANT, APPRENTI… |
 | `skill_types` | attack, alteration, heal, passive, trap |
 | `danger_levels` | NORMAL, HARD, DEADLY |
+| `link_behaviours` | NEVER… (quand un objet se lie à son porteur ; liste à compléter) |
 | `roles` | rôles de PNJ, voir plus bas |
 
 ## Tables de contenu
 
 | Table | Clé | Champs principaux |
 |---|---|---|
-| `zones` | slug | nom (« Corridor de Far », « Gonk »…) |
+| `zones` | dossier des images de ses cartes (`cyrosh` pour `maps/cyrosh/…`, `borgovil` pour `maps/strongholds/borgovil/…`) | nom |
 | `factions` | premier mot du nom (`cartel`, `royalistes`, `exiles`, `brigands`, `ermites`) | nom, description, image |
-| `maps` | id du jeu | nom, description (celle qu'affiche une sortie qui y mène), zone, faction du territoire, largeur, hauteur, image, zone d'XP réduite (oui/non), cases bloquées |
+| `maps` | id du jeu | nom, description (celle qu'affiche une sortie qui y mène), zone (remplie par la base d'après le dossier de l'image si elle n'est pas donnée et que la zone existe), faction du territoire, largeur, hauteur, image, zone d'XP réduite (oui/non), cases bloquées |
 | `map_variants` | carte + variante (`hiver`, `automne`…) | image, déclencheur : événement, quête, ou inconnu |
-| `mobs` | slug nom + variante | nom, variante, description, niveau, PV, dégâts, danger (déconseillé : le jeu le calcule selon le niveau de celui qui regarde ; alidhan-tools le laisse vide), or lâché, temps de réapparition, image |
+| `mobs` | slug nom + variante | nom, variante, description, niveau, PV, dégâts, danger (déconseillé : le jeu le calcule selon le niveau de celui qui regarde ; alidhan-tools le laisse vide), temps de réapparition, image |
 | `npcs` | type + id du jeu (`questNpc:53`) | nom, description, carte, x, y, `map_icon`, `portrait`, `person` (slug du nom : le même personnage placé ailleurs, sous un autre id, a le même) |
 | `items` | slug du nom ; un équipement : slug du nom + code (`insigne-du-conscrit-ufbw`) | voir ci-dessous |
-| `skills` | slug du nom (`boule-de-feu-2`) | id du jeu, nom, rang (I, II…), classe, type, description, coût en PA, coût en mana, recharge, portée, niveau minimum, nombre d'améliorations maximum, image |
-| `quests` | slug du nom (`penurie-de-fer`) | id du jeu, nom, description, niveau minimum, répétable, faction (quête réservée à ses membres) ; les gains sont dans `quest_rewards` |
-| `dialogs` | PNJ + id du dialogue | texte ; ouvre la conversation (oui/non) ; quête et étape pendant laquelle il est dit, donc qu'il termine (sans étape : le dialogue qui propose la quête) ; ordre à cette place ; dialogue dont il est le rappel |
-| `recipes` | id du jeu | objet obtenu, quantité, métier, grade, niveau, coût en PA, durée |
+| `skills` | id du jeu (`20`) ; slug du nom (`boule-de-feu-2`) tant qu'il n'est pas vu | id du jeu, nom, rang (I, II…), classe, type, description, coût en PA, coût en mana, recharge, portée, niveau minimum, nombre d'améliorations maximum, image |
+| `quests` | id du jeu ; slug du nom (`penurie-de-fer`) tant qu'il n'est pas vu | id du jeu, nom, description, niveau minimum, répétable, faction (quête réservée à ses membres) ; les gains sont dans `quest_rewards` |
+| `dialogs` | PNJ + id du dialogue (donné par la base) | texte ; ouvre la conversation (oui/non) ; dialogue dont il est le rappel ; `step_id` du jeu (seulement s'il a des réponses) ; ses quêtes sont dans `dialog_places` |
+| `recipes` | id du jeu ; `métier-résultat` (`tanner-bottes-renforcees`) tant qu'il n'est pas vu | objet obtenu, quantité, métier, grade, niveau, coût en PA, durée |
 
 Les cases bloquées (`blocked`) et libres (`free`) sont des masques de bits en base64 : un bit par case, la case (x, y)
 étant le bit n° y × largeur + x, rangé dans l'octet n° bit ÷ 8, bit de poids faible d'abord. Le jeu ne montre que les
 cases voisines du personnage : une carte se complète en la parcourant, et une case absente des deux n'a pas encore
-été vue.
+été vue. Le jeu peut déplacer des obstacles : pour une case, ce qu'on a vu en dernier l'emporte. Si beaucoup de cases
+changent d'un coup (6 ou plus), la carte est marquée à vérifier.
 
-Un dialogue se lit à sa place : quête, étape, puis `order`. Un rappel (« Où sont mes 20 X ? », dit tant que
-l'étape n'est pas faite) porte `variant_of`, le dialogue qu'il répète, et prend sa place. Un dialogue atteint
-seulement par une réponse n'a pas de place à lui : il suit la réponse (`dialog_options.next`).
+Un dialogue se lit à ses places (`dialog_places`) : une par quête où il est dit, avec l'étape pendant laquelle il
+l'est, donc qu'il termine (sans étape : il propose la quête). Les mêmes mots peuvent servir plusieurs quêtes. Seule
+une place vue dans le jeu ou posée par une personne y entre, jamais une place devinée. Un rappel (« Où sont mes 20
+X ? », dit tant que l'étape n'est pas faite) porte `variant_of`, le dialogue qu'il répète, et prend sa place. Un
+dialogue atteint seulement par une réponse n'a pas de place à lui : il suit la réponse (`dialog_options.next`).
 
 Les dialogues gardent les accords du jeu tels quels : `{prêt|prête}`, `{e}`. Un dialogue vu plusieurs fois
 avec d'autres nombres (compteurs d'événement) reste un seul dialogue.
+
+Le jeu ne donne pas d'id à un dialogue : la base lui en donne un, tiré de son texte. Un outil n'a rien à calculer :
+partout où il nomme un dialogue (clé, `variant_of`, `next`, `dialog_places`), il peut donner `{ "text": "…" }` à la
+place de l'id. La base calcule l'id, crée le dialogue s'il n'existe pas (avec ce texte) et renvoie les clés obtenues
+(`keys`). `POST /v1/dialog-ids` `{ "texts": [...] }` donne les ids sans rien écrire. Seule chose à faire avant
+d'envoyer : remplacer le nom de son personnage par `{perso}`.
+
+Le calcul, pour information :
+
+1. Le texte envoyé par le jeu (`dialog`), sans balises HTML, entités décodées (`&nbsp;` → espace, `&amp;` → `&`…).
+2. Le nom du personnage qui parle au PNJ remplacé par `{perso}` ; les accords `{ami|amie}` gardés tels quels.
+3. Chaque suite de chiffres remplacée par `#`, chaque suite d'espaces ou de retours à la ligne par une espace, sans
+   espace au début ni à la fin.
+4. Les 12 premiers caractères hexadécimaux du SHA-256 (UTF-8) du résultat.
+
+`<p>Il me faut 12 os.</p><p>Merci  {ami|amie} !</p>` → `Il me faut # os. Merci {ami|amie} !` → `b3cbe72cd1ba`.
+
+Le même texte donne le même id, qui que ce soit qui l'ait vu et dans n'importe quel ordre. Un nouveau dialogue doit
+avoir l'id de son texte ; une fois créé, son id ne change plus, même si une personne corrige le texte. Un texte
+reformulé par le jeu est un nouveau dialogue : l'onglet « Doublons » propose de les rapprocher.
 
 Les PNJ ont un id par type dans le jeu : `questNpc:53` et `merchant:53` sont deux PNJ différents.
 La clé garde donc le type. Si un même personnage a deux ids (marchand et donneur de quête), on les relie
@@ -128,6 +152,8 @@ plutôt que de les fusionner (voir questions ouvertes).
 | `sell_price` | prix de revente à un marchand |
 | `effect` | pour un consommable : texte (« Rend 160 points de vie ») |
 | `requires_allegiance` | il faut avoir rejoint une faction pour le porter |
+| `link_behaviour` | quand il se lie à son porteur (`NEVER` : jamais) |
+| `upgrade_cost` | coût d'amélioration d'un exemplaire neuf (il augmente avec la qualité) |
 
 Un objet, un consommable, une ressource ou un objet de quête n'a qu'un exemplaire par nom : son id est le slug
 de son nom (`ailes-de-mouche`).
@@ -169,7 +195,8 @@ Une ligne par lien : ajouter un lien n'écrase jamais celui d'un autre.
 | `teleports` | PNJ + carte d'arrivée | où envoie un téléporteur ; niveaux min et max ; coût en PM, PA et or (ex. 30 PM pour le Transporteur d'Alidhan) |
 | `item_variants` | objet + version | faction, image, description, niveau, rareté, poids, prix de revente de cette version |
 | `item_variant_stats` | version + stat | bonus de cette version, quand ils diffèrent de ceux de l'objet |
-| `dialog_options` | dialogue + n° de réponse | ce que le joueur peut répondre ; dialogue du même PNJ auquel la réponse mène ; option de quête qu'elle choisit |
+| `dialog_places` | dialogue + quête | étape pendant laquelle il est dit (vide : il propose la quête) |
+| `dialog_options` | dialogue + id de la réponse dans le jeu (`option_id`) | ce que le joueur peut répondre ; dialogue du même PNJ auquel la réponse mène ; option de quête qu'elle choisit |
 | `trainers` | PNJ + compétence | ce qu'enseigne un maître ; prix, niveau minimum |
 | `recipe_ingredients` | recette + objet | quantité |
 | `recipe_teachers` | recette + PNJ | prix pour l'apprendre |
@@ -188,7 +215,8 @@ et donne des récompenses quand elle est terminée.
 - **Récompense au hasard** (« +5 000 ou +50 000 XP ») : une ligne par issue possible, avec le même numéro de
   tirage (`pool`). Pas de probabilité, comme pour les butins.
 - **Chemins** (« option A : ceci, puis cela ; option B : autre chose ») : les étapes propres à un chemin portent
-  le choix et l'option qui y mènent ; les récompenses propres à une option aussi.
+  le choix et l'option qui y mènent ; les récompenses propres à une option aussi. alidhan-tools les déduit : une
+  étape vue seulement par des personnages ayant pris la même réponse est de ce chemin (à vérifier).
 - **Récompense selon la classe** : même étape, une ligne par classe, avec `class`.
 - **Demande selon la classe** (« Le Noël d'une nouvelle ère » : 15 pommes de pin pour un Moine, des bougies pour
   un Magicien…) : une ligne de `quest_step_needs` par objet et par classe, avec `class`. Selon une option : `choice`
@@ -234,6 +262,18 @@ La version d'une fiche se déduit de son `seen_at` : « vu après la mise à jou
 - La base garde les modifications champ par champ : deux personnes qui changent deux champs différents ne se gênent pas.
 - Sur le même champ, la plus récente l'emporte ; l'ancienne valeur reste dans l'historique.
 - Une suppression est une modification comme une autre : elle se synchronise et s'annule.
+- Une écriture est un import (ce qu'un outil a vu, `"import": true`, avec `seen_at`) ou une correction (une personne).
+  Le serveur garde, pour chaque champ corrigé et chaque outil, ce que l'outil y a vu en dernier (`game_values` :
+  `value`, `previous`, `seen_at`). Un import ne remplace une correction que si l'outil voit une valeur différente de son
+  relevé précédent, vue après la correction : un outil mal réglé ou en retard répète sa valeur et ne l'efface pas ; une
+  vraie mise à jour du jeu change ce qu'il voit, et le champ la suit. Sinon, une valeur qui diffère de la correction
+  attend dans « À vérifier » (`open`) : prendre celle de l'outil ou garder la sienne.
+- Annuler une correction rend le champ aux imports ; annuler un import est une correction.
+- Deux lignes qui sont la même chose (un texte que le jeu a reformulé, une carte relevée deux fois) : l'onglet
+  « Doublons » propose les paires assez proches (texte ou nom presque identique, dans le même cadre). « Même chose »
+  fusionne : la ligne gardée prend les champs vides de l'autre, tout ce qui pointait vers l'autre pointe vers elle, et
+  la paire est notée dans `same_as` (`same`) pour que les imports écrivent désormais sur la ligne gardée.
+  « Différents » est noté aussi (`different`) : la paire n'est plus proposée.
 
 ## Historique
 

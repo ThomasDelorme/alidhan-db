@@ -1,6 +1,7 @@
 import { TABLES, MAX_LONGTEXT, MAX_TEXT, writable, type Field, type Table } from './schema';
 import { HttpError } from './http';
 import type { Caller, Env } from './auth';
+import { dialogId, plainText } from './dialog';
 
 export const MAX_OPS = 200;
 
@@ -31,6 +32,8 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DELETED: Field = { type: 'bool' };
 
 const id = (name: string) => `"${name}"`;
+// A map's zone is the folder of its image: `maps/cyrosh/…`, `maps/strongholds/borgovil/…`.
+const zoneOf = (image: Value) => /^maps\/(?:strongholds\/)?([^/]+)\//.exec(String(image ?? ''))?.[1] ?? null;
 const rowId = (table: string, keyJson: string) => `${table}|${keyJson}`;
 
 function fail(i: number, message: string, field?: string): never {
@@ -79,12 +82,12 @@ function normalize(i: number, name: string, f: Field, v: unknown, isKey: boolean
   }
 }
 
-function prepare(op: unknown, i: number, caller: Caller): Prepared {
+function prepare(op: unknown, i: number, caller: Caller, now: string, internal = false): Prepared {
   if (!op || typeof op !== 'object') fail(i, 'Each op must be an object');
   const { table, key, set, delete: del } = op as Op;
   const t = TABLES[table];
   if (!t) fail(i, `Unknown table: ${table}`);
-  if (t.write === 'admin' && caller.role !== 'admin') throw new HttpError(403, `Only admins can write to ${table}`, { op: i });
+  if (t.write === 'admin' && caller.role !== 'admin' && !internal) throw new HttpError(403, `Only admins can write to ${table}`, { op: i });
 
   if (!key || typeof key !== 'object') fail(i, 'Missing key');
   const extra = Object.keys(key).filter((k) => !t.key.includes(k));
@@ -105,7 +108,8 @@ function prepare(op: unknown, i: number, caller: Caller): Prepared {
       const f = fields[name];
       if (!f) fail(i, `Unknown or read-only field: ${name}`, name);
       const value = normalize(i, name, f, v, false);
-      if (name === 'seen_at') seenAt = value;
+      // A date in the future is a wrong clock.
+      if (name === 'seen_at' && t.content) seenAt = value !== null && value > now ? now : value;
       else values.set(name, value);
     }
   }
@@ -161,12 +165,203 @@ export interface WriteResult {
   ok: true;
   seq: number;
   changes: number;
+  /** Import only: fields left as a person corrected them. */
+  kept?: { op: number; field: string }[];
+  /** Ops that named a dialogue by its text: their key, with the id the database gave it. */
+  keys?: { op: number; key: Record<string, unknown> }[];
 }
 
-export async function applyOps(env: Env, caller: Caller, source: string, rawOps: unknown, opts: { bypassOwnership?: boolean } = {}): Promise<WriteResult> {
+export interface WriteOptions {
+  bypassOwnership?: boolean;
+  /** What a tool saw in the game: a field a person corrected is only replaced by a new sighting (see keepCorrections). */
+  import?: boolean;
+  /** Whether a field's change counts as an import, when it differs by field (undo). */
+  importOf?: (table: string, keyJson: string, field: string) => boolean;
+}
+
+// The latest change of each field of the rows, and the last import before it: [source, value, seq].
+const LAST_CHANGES = `
+  WITH r(tbl, key) AS (SELECT value ->> 0, value ->> 1 FROM json_each(?)),
+  l AS (SELECT c.tbl, c.key, c.field, max(c.seq) AS seq FROM r JOIN changes c ON c.tbl = r.tbl AND c.key = r.key GROUP BY 1, 2, 3)
+  SELECT c.tbl, c.key, c.field, c.seq, c.at, c.import,
+    (SELECT json_array(p.source, p.new, p.seq) FROM changes p WHERE p.tbl = c.tbl AND p.key = c.key AND p.field = c.field
+      AND p.seq < c.seq AND p.import = 1 ORDER BY p.seq DESC LIMIT 1) AS prev
+  FROM l JOIN changes c ON c.seq = l.seq`;
+const REPORTS = `
+  SELECT g.* FROM json_each(?) j JOIN game_values g ON g.row_table = j.value ->> 0 AND g.row_key = j.value ->> 1
+  WHERE g.source = ?`;
+
+/** A value as game_values stores it: JSON, or a hash when too long to store. */
+async function report(v: unknown): Promise<string> {
+  const s = JSON.stringify(v ?? null);
+  if (s.length <= MAX_LONGTEXT) return s;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return '#' + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * A field a person changed last is a correction. An import replaces it only when the tool's report differs from its
+ * previous one and was seen after the correction: a tool repeating an old value never undoes it. Otherwise the field
+ * is left out and the report noted in game_values, open for review when it differs from the correction.
+ */
+async function keepCorrections(env: Env, caller: Caller, source: string, ops: Prepared[], current: Map<string, Row | null>, now: string,
+  follow: (p: Prepared, name: string, v: Value) => Value) {
+  const targets = ops.filter((p) => p.name !== 'game_values' && current.get(p.rowId));
+  const kept: { op: number; field: string }[] = [];
+  if (!targets.length) return { ops, kept };
+  const rows = JSON.stringify([...new Set(targets.map((p) => p.rowId))].map((r) => [r.slice(0, r.indexOf('|')), r.slice(r.indexOf('|') + 1)]));
+  const [last, reports] = await env.DB.batch<Row>([
+    env.DB.prepare(LAST_CHANGES).bind(rows),
+    env.DB.prepare(REPORTS).bind(rows, source),
+  ]);
+  const lastOf = new Map(last.results.map((c) => [`${c.tbl}|${c.key}|${c.field}`, c]));
+  const reportOf = new Map(reports.results.map((g) => [`${g.row_table}|${g.row_key}|${g.field}`, g]));
+  const out: Prepared[] = [];
+  const noted: Prepared[] = [];
+  for (const p of ops) {
+    const row = p.name === 'game_values' ? null : current.get(p.rowId);
+    if (!row) {
+      out.push(p);
+      continue;
+    }
+    const correction = (f: string) => {
+      const c = lastOf.get(`${p.rowId}|${f}`);
+      return c && c.import !== 1 ? c : null;
+    };
+    // A row a person deleted stays deleted.
+    if (row.deleted === 1 && correction('deleted')) {
+      kept.push({ op: p.i, field: 'deleted' });
+      continue;
+    }
+    for (const [f, v] of [...p.set]) {
+      const c = correction(f);
+      if (!c) continue;
+      const value = await report(v);
+      // The tool's previous report: noted since the correction, or else the value it imported before it.
+      const g = reportOf.get(`${p.rowId}|${f}`);
+      const prev = c.prev ? (JSON.parse(c.prev as string) as [string, Value, number]) : null;
+      let before = g && (!prev || prev[0] !== source || (g.seq as number) > prev[2]) ? (g.value as string)
+        : prev && prev[0] === source ? await report(prev[1]) : null;
+      // A report naming a row since moved names its new key.
+      if (before !== null && !before.startsWith('#')) before = await report(follow(p, f, JSON.parse(before)));
+      const changed = before !== null && before !== value;
+      let open: boolean;
+      if (row[f] === v || (changed && p.seenAt !== null && (p.seenAt as string) > (c.at as string))) open = false;
+      else {
+        p.set.delete(f);
+        kept.push({ op: p.i, field: f });
+        // Unchanged: as it was (a person may have closed it).
+        open = before === null ? true : changed || (before === value && g?.open === 1);
+      }
+      const previous = changed ? before : ((g?.previous as string | undefined) ?? null);
+      if (g && g.value === value && g.previous === previous && (g.open === 1) === open) continue;
+      noted.push(prepare({
+        table: 'game_values', key: { row_table: p.name, row_key: p.keyJson, field: f, source },
+        set: { value, previous, open, seen_at: p.seenAt },
+      }, p.i, caller, now, true));
+    }
+    out.push(p);
+  }
+  for (const n of noted) current.set(n.rowId, reportOf.get(`${n.key[0]}|${n.key[1]}|${n.key[2]}`) ?? null);
+  return { ops: [...out, ...noted], kept };
+}
+
+/** A row moved or merged into another (same_as `same`) is written at the key it went to, and so are references to it. */
+/** Ops on a moved row or naming one go to its new key. Returns how to follow a reference of an op the same way. */
+async function redirect(env: Env, ops: Prepared[]): Promise<(p: Prepared, name: string, v: Value) => Value> {
+  const { results } = await env.DB.prepare("SELECT row_table, row_key, other_key FROM same_as WHERE verdict = 'same' AND deleted = 0").all<Row>();
+  if (!results.length) return (_p, _name, v) => v;
+  const to = new Map(results.map((r) => [`${r.row_table}|${r.row_key}`, r.other_key as string]));
+  const follow = (table: string, keyJson: string) => {
+    for (let n = 0; n < 5 && to.has(`${table}|${keyJson}`); n++) keyJson = to.get(`${table}|${keyJson}`)!;
+    return keyJson;
+  };
+  const one = (table: string | undefined, v: Value) =>
+    table && typeof v === 'string' && v !== '' ? (JSON.parse(follow(table, JSON.stringify([v]))) as Value[])[0] : v;
+  const value = (p: Prepared, name: string) => (p.set.has(name) ? p.set.get(name)! : p.t.key.includes(name) ? p.key[p.t.key.indexOf(name)] : null);
+  const targetOf = (p: Prepared, name: string) => {
+    const f = p.t.fields[name];
+    const by = f?.refBy?.tables[String(value(p, f.refBy.field))];
+    return f?.ref ?? (by && !by.startsWith('list:') ? by : undefined);
+  };
+  for (const p of ops) {
+    const value = (name: string) => (p.set.has(name) ? p.set.get(name)! : p.t.key.includes(name) ? p.key[p.t.key.indexOf(name)] : null);
+    const target = (name: string) => targetOf(p, name);
+    for (const [name, v] of p.set) p.set.set(name, one(target(name), v));
+    p.key = JSON.parse(follow(p.name, JSON.stringify(p.key)));
+    if (p.t.key.length > 1) p.key = p.key.map((v, n) => one(target(p.t.key[n]), v));
+    // A row with a wider key (npc + dialog) is followed through the links that name it.
+    for (const pr of p.t.parents ?? []) {
+      const pk = TABLES[pr.table].key;
+      if (pk.length < 2) continue;
+      const local = Object.fromEntries(Object.entries(pr.cols).map(([l, parent]) => [parent, l]));
+      if (!pk.every((k) => k in local)) continue;
+      const cur = pk.map((k) => value(local[k]));
+      if (cur.some((v) => v === null || v === '')) continue;
+      const next = JSON.parse(follow(pr.table, JSON.stringify(cur))) as Value[];
+      pk.forEach((k, n) => {
+        if (next[n] === cur[n]) return;
+        const c = local[k];
+        if (p.t.key.includes(c)) p.key[p.t.key.indexOf(c)] = next[n];
+        else p.set.set(c, next[n]);
+      });
+    }
+    p.keyJson = JSON.stringify(p.key);
+    p.rowId = rowId(p.name, p.keyJson);
+  }
+  return (p, name, v) => one(targetOf(p, name), v);
+}
+
+/**
+ * A dialogue named `{ text }` in a key or a field gets the id the database computes from it; a dialogue given only by
+ * its text in the key takes that text. `textIds`: the id each dialogue op's text gives, to check a new row's id.
+ */
+async function resolveDialogs(rawOps: unknown[]) {
+  const keys: { op: number; key: Record<string, unknown> }[] = [];
+  const textIds = new Map<number, string>();
+  const ops = await Promise.all(rawOps.map(async (op, i) => {
+    if (!op || typeof op !== 'object') return op;
+    const { table, key, set } = op as Op;
+    const t = TABLES[table];
+    if (!t || !Object.values(t.fields).some((f) => f.dialog)) return op;
+    const swap = async (o: Record<string, unknown> | undefined) => {
+      if (!o || typeof o !== 'object' || Array.isArray(o)) return { o, texts: {} as Record<string, string> };
+      const out = { ...o };
+      const texts: Record<string, string> = {};
+      for (const [name, v] of Object.entries(o)) {
+        if (!t.fields[name]?.dialog || !v || typeof v !== 'object') continue;
+        const text = (v as { text?: unknown }).text;
+        if (typeof text !== 'string' || !plainText(text)) fail(i, 'A dialogue is named by its id or as { text }', name);
+        texts[name] = text;
+        out[name] = await dialogId(text);
+      }
+      return { o: out, texts };
+    };
+    const k = await swap(key);
+    const s = await swap(set);
+    let newSet = s.o;
+    if (table === 'dialogs') {
+      if (k.texts.dialog !== undefined && (newSet as Op['set'])?.text === undefined) newSet = { ...newSet, text: plainText(k.texts.dialog) };
+      const text = (newSet as Op['set'])?.text;
+      if (typeof text === 'string' && plainText(text)) textIds.set(i, await dialogId(text));
+    }
+    if (Object.keys(k.texts).length) keys.push({ op: i, key: k.o! });
+    return { ...(op as Op), key: k.o, ...(newSet !== undefined ? { set: newSet } : {}) };
+  }));
+  return { ops, keys: keys.sort((a, b) => a.op - b.op), textIds };
+}
+
+export async function applyOps(env: Env, caller: Caller, source: string, rawOps: unknown, opts: WriteOptions = {}): Promise<WriteResult> {
   if (!Array.isArray(rawOps) || !rawOps.length) throw new HttpError(400, '`ops` must be a non-empty array');
   if (rawOps.length > MAX_OPS) throw new HttpError(400, `At most ${MAX_OPS} ops per request`);
-  const ops = rawOps.map((op, i) => prepare(op, i, caller));
+  const now = new Date().toISOString();
+  const named = await resolveDialogs(rawOps);
+  let ops = named.ops.map((op, i) => prepare(op, i, caller, now));
+  const givenId = new Map(ops.filter((p) => p.name === 'dialogs').map((p) => [p.i, p.key[1]]));
+  const follow = await redirect(env, ops);
+  if (opts.import) {
+    for (const p of ops) if (p.t.content && p.seenAt === null) fail(p.i, 'An import must say when the value was seen', 'seen_at');
+  }
 
   // 1. Current state of every row the ops touch, in one round trip.
   const rowIds = [...new Set(ops.map((p) => p.rowId))];
@@ -178,6 +373,12 @@ export async function applyOps(env: Env, caller: Caller, source: string, rawOps:
   });
   const current = new Map<string, Row | null>();
   (await env.DB.batch<Row>(rowReads)).forEach((res, n) => current.set(rowIds[n], res.results[0] ?? null));
+  let kept: WriteResult['kept'];
+  if (opts.import) ({ ops, kept } = await keepCorrections(env, caller, source, ops, current, now, follow));
+
+  const zones = ops.some((p) => p.name === 'maps')
+    ? new Set((await env.DB.prepare('SELECT id FROM zones WHERE deleted = 0').all<{ id: string }>()).results.map((r) => r.id))
+    : new Set<string>();
 
   // 2. Simulate the ops in order: permissions, required fields, and what each one references.
   const state = new Map(current);
@@ -202,9 +403,17 @@ export async function applyOps(env: Env, caller: Caller, source: string, rawOps:
         if (f.required && p.set.has(name) && p.set.get(name) === null) fail(p.i, 'Cannot be emptied', name);
       }
     }
+    // A new dialogue's id is the one its text gives, so every tool lands on the same row.
+    const want = !before && p.name === 'dialogs' ? named.textIds.get(p.i) : undefined;
+    if (want && want !== givenId.get(p.i)) fail(p.i, `This text's id is ${want}: give it, or name the dialogue as { text }`, 'dialog');
     const after: Row = { ...(before ?? { deleted: 0, created_by: caller.id }) };
     p.t.key.forEach((k, n) => (after[k] = p.key[n]));
     for (const [k, v] of p.set) after[k] = v;
+    if (p.name === 'maps' && after.zone == null && !p.set.has('zone')) {
+      const z = zoneOf(after.image);
+      const zone = z && state.get(rowId('zones', JSON.stringify([z])));
+      if (z && (zone ? zone.deleted !== 1 : zones.has(z))) p.set.set('zone', after.zone = z);
+    }
     state.set(p.rowId, after);
     plans.push({ p, creating: !before });
 
@@ -247,16 +456,16 @@ export async function applyOps(env: Env, caller: Caller, source: string, rawOps:
   });
 
   // 4. Write: each field change is logged before the row changes, so `old` is read in the same transaction.
-  const now = new Date().toISOString();
   const batch = crypto.randomUUID();
   const stmts: D1PreparedStatement[] = [];
   const logIdx: number[] = [];
+  const imported = (p: Prepared, field: string) => (opts.importOf ? opts.importOf(p.name, p.keyJson, field) : !!opts.import) ? 1 : 0;
   const log = (p: Prepared, field: string, oldSql: string, oldArgs: Value[], value: Value, where = { sql: '', args: [] as Value[] }) => {
     logIdx.push(stmts.length);
     stmts.push(env.DB.prepare(
-      `INSERT INTO changes (tbl, key, field, old, new, contributor, source, at, batch)
-       SELECT ?, ?, ?, ${oldSql}, ?, ?, ?, ?, ? ${where.sql}`,
-    ).bind(p.name, p.keyJson, field, ...oldArgs, value, caller.id, source, now, batch, ...where.args));
+      `INSERT INTO changes (tbl, key, field, old, new, contributor, source, at, batch, import)
+       SELECT ?, ?, ?, ${oldSql}, ?, ?, ?, ?, ?, ? ${where.sql}`,
+    ).bind(p.name, p.keyJson, field, ...oldArgs, value, caller.id, source, now, batch, imported(p, field), ...where.args));
   };
   const keyWhere = (p: Prepared) => p.t.key.map((k) => `${id(k)} = ?`).join(' AND ');
   const lastSeq = (p: Prepared) => ({ sql: '(SELECT max(seq) FROM changes WHERE tbl = ? AND key = ?)', args: [p.name, p.keyJson] });
@@ -308,5 +517,6 @@ export async function applyOps(env: Env, caller: Caller, source: string, rawOps:
     throw e;
   }
   const changes = logIdx.reduce((n, i) => n + (out[i].meta.changes ?? 0), 0);
-  return { ok: true, seq: (out[out.length - 1].results[0] as { seq: number }).seq, changes };
+  return { ok: true, seq: (out[out.length - 1].results[0] as { seq: number }).seq, changes, ...(kept ? { kept } : {}),
+    ...(named.keys.length ? { keys: named.keys } : {}) };
 }

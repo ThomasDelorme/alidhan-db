@@ -4,6 +4,8 @@ import { authenticate, rateLimit, type Env } from './auth';
 import { applyOps } from './write';
 import { contributors, dump, history, sync, table } from './read';
 import { createContributor, listContributors, revokeContributor, rotateToken, undo } from './admin';
+import { moveRows } from './move';
+import { dialogIds } from './dialog';
 import { copyImages, copyNew, imagePathsOf, imageStatus, putImage, serveImage } from './images';
 
 async function route(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
@@ -36,13 +38,15 @@ async function route(req: Request, env: Env, ctx?: ExecutionContext): Promise<Re
   }
 
   if (m === 'POST') {
+    if (path === '/v1/dialog-ids') return dialogIds(req);
     if (path === '/v1/changes') {
       const caller = await authenticate(req, env);
       await rateLimit(env, caller);
       const body = await readJson(req);
       const source = body?.source ?? (caller.role === 'admin' ? 'admin' : undefined);
       if (typeof source !== 'string') throw new HttpError(400, '`source` is required: the tool sending the changes');
-      const res = await applyOps(env, caller, source, body?.ops);
+      if (body?.import !== undefined && typeof body.import !== 'boolean') throw new HttpError(400, '`import` must be true or false');
+      const res = await applyOps(env, caller, source, body?.ops, { import: body?.import === true });
       const images = imagePathsOf(body.ops);
       if (images.length) ctx?.waitUntil(copyNew(env, images).catch((e) => console.error('image copy:', e)));
       return json(res);
@@ -50,6 +54,7 @@ async function route(req: Request, env: Env, ctx?: ExecutionContext): Promise<Re
     const caller = await authenticate(req, env, 'admin');
     if (path === '/v1/admin/contributors') return createContributor(env, await readJson(req));
     if (path === '/v1/admin/undo') return undo(env, await readJson(req), caller);
+    if (path === '/v1/admin/move') return moveRows(env, caller, await readJson(req));
     if (path === '/v1/admin/images/copy') return copyImages(env, await readJson(req));
     if (path === '/v1/admin/images/status') return imageStatus(env, await readJson(req));
     const c = /^\/v1\/admin\/contributors\/(\d+)\/(token|revoke)$/.exec(path);

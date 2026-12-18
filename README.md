@@ -58,6 +58,16 @@ Chaque ligne porte `seq` (numéro de sa dernière modification), `deleted`, `cre
   un admin peut le faire. Une ligne supprimée reste dans `sync`, marquée `deleted: 1`.
 - **Limites** : 200 opérations par requête, 1 Mo, 30 requêtes par minute et par contributeur.
 - **`source`** : un outil connu de la liste `sources` (`alidhan-tools`, `ali-wiki`, `aika`, `admin`).
+- **Dialogues** : un dialogue se nomme par son texte, `{ "text": "…" }`, à la place de son id ; la base calcule l'id
+  et le renvoie dans `keys` (voir `docs/data-model.md`). `POST /v1/dialog-ids` `{ "texts": [...] }` donne les ids
+  sans rien écrire.
+- **Import** : un outil qui envoie ce qu'il a vu dans le jeu ajoute `"import": true`, et chaque ligne de contenu doit
+  alors porter `seen_at` (une date future est ramenée à l'heure de réception). Une écriture sans `import` est celle d'une
+  personne : une correction. Un champ corrigé n'est remplacé par un import que si ce que l'outil voit a changé depuis
+  son relevé précédent **et** a été vu après la correction ; un outil qui répète une ancienne valeur ne l'efface donc
+  jamais. Sinon le champ est laissé tel quel, listé dans la réponse (`kept: [{ op, field }]`), et ce que voit l'outil
+  est noté dans `game_values`, à revoir s'il diffère de la correction. Une ligne supprimée par une personne n'est pas
+  recréée par un import.
 - **Tables admin** (`lists`, `events`, `event_editions`, `updates`) : écriture réservée aux admins.
 
 ## Administrer

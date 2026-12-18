@@ -50,9 +50,9 @@ async function copyImages() {
 let sent = null;
 async function tick() {
   const src = new DatabaseSync(SOURCE, { readOnly: true });
-  let seq;
+  let seq, at;
   try {
-    seq = src.prepare('SELECT max(seq) AS seq FROM records').get().seq;
+    ({ seq, at } = src.prepare('SELECT max(seq) AS seq, max(updated_at) AS at FROM records').get());
     if (seq === sent) return;
     fs.rmSync(WORK, { recursive: true, force: true });
     fs.mkdirSync(WORK);
@@ -62,7 +62,8 @@ async function tick() {
   }
   node('/app/build.mjs', WORK, SCRIPT, `${WORK}/data.json`);
   node('/app/scripts/extract-alidhan-tools.ts', `${WORK}/alidhan.db`, `${WORK}/extras.json`);
-  const out = node('/app/scripts/import-alidhan-tools.ts', `${WORK}/data.json`, `${WORK}/extras.json`);
+  // The newest record's arrival: what the export shows was seen by then.
+  const out = node('/app/scripts/import-alidhan-tools.ts', `${WORK}/data.json`, `${WORK}/extras.json`, `--seen-at=${new Date(at).toISOString()}`);
   log(`records up to ${seq}:`, out.split('\n').filter((l) => /rows to write|changes, seq|Refused/.test(l)).join(' | '));
   sent = seq;
 }

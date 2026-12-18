@@ -141,6 +141,18 @@ describe('writing', () => {
     expect(ok.status).toBe(200);
   });
 
+  it("fills a map's zone from its image folder, when that zone exists and no zone was given", async () => {
+    const img = (id: string, image: string, set: Record<string, unknown> = {}) => ({ ...map(id), set: { ...map(id).set, image, ...set } });
+    await write(alice.token, [{ table: 'zones', key: { id: 'cyrosh' }, set: { name: 'Cyrosh' } }, { table: 'zones', key: { id: 'hanse' }, set: { name: 'Hanse' } },
+      img('1', 'maps/cyrosh/banque.png'), img('2', 'maps/strongholds/cyrosh/salle.png'), img('3', 'maps/global/cimetiere.png'),
+      img('4', 'maps/cyrosh/x.png', { zone: 'hanse' }), map('5')]);
+    const zone = async (id: string) => (await row('maps', 'id = ?', id))!.zone;
+    expect([await zone('1'), await zone('2'), await zone('3'), await zone('4'), await zone('5')]).toEqual(['cyrosh', 'cyrosh', null, 'hanse', null]);
+    // A map written later, without its image, gets it from the image already stored.
+    await write(alice.token, [{ table: 'zones', key: { id: 'global' }, set: { name: 'Global' } }, { table: 'maps', key: { id: '3' }, set: { width: 30 } }]);
+    expect(await zone('3')).toBe('global');
+  });
+
   it('checks composite references, except for an empty map variant', async () => {
     await write(alice.token, [mob('ent'), map('43')]);
     const spawn = (variant: string) => ({ table: 'spawns', key: { mob: 'ent', map: '43', x: 0, y: 0, variant } });
@@ -163,6 +175,7 @@ describe('writing', () => {
   });
 
   it('models needs by class, item versions by faction and dialogues', async () => {
+    const hello = 'Bonjour {aventurier|aventurière} !';
     const r = await write(alice.token, [
       { table: 'factions', key: { id: 'cartel-de-brumebois' }, set: { name: 'Cartel de Brumebois' } },
       { table: 'items', key: { id: 'bandeau' }, set: { name: 'Bandeau', requires_allegiance: false } },
@@ -173,16 +186,32 @@ describe('writing', () => {
       { table: 'quest_steps', key: { quest: '40', step: 0 }, set: { text: 'Rapporter les décorations' } },
       { table: 'quest_step_needs', key: { quest: '40', step: 0, need: 0 }, set: { kind: 'item', target: 'bandeau', quantity: 15, class: 'Moine' } },
       { table: 'quest_rewards', key: { quest: '40', reward: 0 }, set: { kind: 'item', target: 'bandeau', step: 0, faction: 'cartel-de-brumebois' } },
-      { table: 'dialogs', key: { npc: 'merchant:7', dialog: 'a1' }, set: { text: 'Bonjour {aventurier|aventurière} !', opens: true, quest: '40' } },
-      { table: 'dialogs', key: { npc: 'merchant:7', dialog: 'b2' }, set: { text: 'Merci !', quest: '40', step: 0 } },
-      { table: 'dialog_options', key: { npc: 'merchant:7', dialog: 'a1', option: 0 }, set: { label: 'Voilà', next: 'b2' } },
+      { table: 'dialogs', key: { npc: 'merchant:7', dialog: { text: hello } }, set: { opens: true } },
+      { table: 'dialogs', key: { npc: 'merchant:7', dialog: { text: 'Merci !' } } },
+      { table: 'dialog_places', key: { npc: 'merchant:7', dialog: { text: hello }, quest: '40' } },
+      { table: 'dialog_places', key: { npc: 'merchant:7', dialog: { text: 'Merci !' }, quest: '40' }, set: { step: 0 } },
+      { table: 'dialog_options', key: { npc: 'merchant:7', dialog: { text: hello }, option_id: '81' }, set: { label: 'Voilà', next: { text: 'Merci !' } } },
     ]);
-    expect(r.status).toBe(200);
+    expect(r.body.error ?? r.status).toBe(200);
+    const [a1, b2] = r.body.keys.slice(0, 2).map((k: any) => k.key.dialog);
+    expect(r.body.keys[4].key).toEqual({ npc: 'merchant:7', dialog: a1, option_id: '81' });
+    expect(await row('dialogs', 'dialog = ?', a1)).toMatchObject({ text: hello, opens: 1 });
+    expect(await row('dialog_options', 'dialog = ?', a1)).toMatchObject({ next: b2 });
     const more = await write(alice.token, [
-      { table: 'dialogs', key: { npc: 'merchant:7', dialog: 'c3' }, set: { text: 'Où sont mes 15 bandeaux ?', variant_of: 'b2', to_check: 'Place déduite' } },
-      { table: 'dialogs', key: { npc: 'merchant:7', dialog: 'b2' }, set: { order: 1 } },
+      { table: 'dialogs', key: { npc: 'merchant:7', dialog: { text: 'Où sont mes 15 bandeaux ?' } }, set: { variant_of: b2, to_check: 'Place déduite' } },
+      // The same words with other numbers are the same dialogue; one dialogue can serve several quests.
+      { table: 'dialogs', key: { npc: 'merchant:7', dialog: { text: 'Où sont mes 20 bandeaux ?' } } },
+      { table: 'quests', key: { id: '41' }, set: { name: 'Une autre quête' } },
+      { table: 'dialog_places', key: { npc: 'merchant:7', dialog: b2, quest: '41' } },
     ]);
-    expect(more.status).toBe(200);
+    expect(more.body.error ?? more.status).toBe(200);
+    expect(more.body.keys[0].key.dialog).toBe(more.body.keys[1].key.dialog);
+    expect((await env.DB.prepare('SELECT quest FROM dialog_places WHERE dialog = ? ORDER BY quest').bind(b2).all()).results).toEqual([{ quest: '40' }, { quest: '41' }]);
+    const wrongId = await write(alice.token, [{ table: 'dialogs', key: { npc: 'merchant:7', dialog: 'a1' }, set: { text: 'Au revoir' } }]);
+    expect(wrongId.body.error).toMatch(/id is [0-9a-f]{12}/);
+    const computed = await call('POST', '/v1/dialog-ids', { body: { texts: ['<p>Il me faut 12 os.</p><p>Merci  {ami|amie} !</p>', 'Il me faut 3 os. Merci {ami|amie} !'] } });
+    expect(computed.body.ids).toEqual(['b3cbe72cd1ba', 'b3cbe72cd1ba']);
+    expect((await call('POST', '/v1/dialog-ids', { body: { texts: [''] } })).status).toBe(400);
     const versions = await write(alice.token, [
       { table: 'item_variants', key: { item: 'bandeau', variant: 'rouge' }, set: { level: 6 } },
       { table: 'item_variant_stats', key: { item: 'bandeau', variant: 'rouge', stat: 'vitality' }, set: { value: 1 } },
@@ -197,11 +226,11 @@ describe('writing', () => {
     expect(notBool.status).toBe(400);
     const noVersion = await write(alice.token, [{ table: 'item_variant_stats', key: { item: 'bandeau', variant: 'bleu', stat: 'vitality' }, set: { value: 1 } }]);
     expect(noVersion.status).toBe(400);
-    const orphan = await write(alice.token, [{ table: 'dialogs', key: { npc: 'merchant:7', dialog: 'd4' }, set: { text: 'x', variant_of: 'nope' } }]);
+    const orphan = await write(alice.token, [{ table: 'dialogs', key: { npc: 'merchant:7', dialog: { text: 'x' } }, set: { variant_of: 'nope' } }]);
     expect(orphan.status).toBe(400);
     const bad = await write(alice.token, [{ table: 'shop_items', key: { npc: 'merchant:7', item: 'bandeau' }, set: { variant: 'bleu' } }]);
     expect(bad.body.error).toMatch(/item_variants/);
-    const dangling = await write(alice.token, [{ table: 'dialog_options', key: { npc: 'merchant:7', dialog: 'a1', option: 1 }, set: { label: 'Non', next: 'zz' } }]);
+    const dangling = await write(alice.token, [{ table: 'dialog_options', key: { npc: 'merchant:7', dialog: a1, option_id: '82' }, set: { label: 'Non', next: 'zz' } }]);
     expect(dangling.status).toBe(400);
     const blocked = await write(alice.token, [{ table: 'maps', key: { id: '900' }, set: { name: 'Test', blocked: 'not base64!' } }]);
     expect(blocked.body.error).toMatch(/Does not match/);
@@ -292,6 +321,191 @@ describe('deleting', () => {
     for (let i = 0; i < 31; i++) statuses.push((await write(alice.token, [mob('ent', { level: i })])).status);
     expect(statuses.slice(0, 30).every((s) => s === 200)).toBe(true);
     expect(statuses[30]).toBe(429);
+  });
+});
+
+describe('imports and corrections', () => {
+  const imp = (token: string, ops: unknown[], source = 'alidhan-tools') =>
+    call('POST', '/v1/changes', { token, body: { source, import: true, ops } });
+  const hp = (hp: number, seen_at: string) => ({ table: 'mobs', key: { id: 'ent' }, set: { hp, seen_at } });
+  const fix = (hp: number) => call('POST', '/v1/changes', { token: root, body: { ops: [{ table: 'mobs', key: { id: 'ent' }, set: { hp } }] } });
+  const report = (source = 'alidhan-tools') => row('game_values', "row_table = 'mobs' AND field = 'hp' AND source = ?", source);
+  const later = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
+
+  it('needs seen_at on content rows, and caps a future one at the time received', async () => {
+    const r = await imp(alice.token, [mob('ent')]);
+    expect(r.status).toBe(400);
+    expect(r.body).toMatchObject({ op: 0, field: 'seen_at' });
+    expect((await imp(alice.token, [mob('ent', { seen_at: '2099-01-01T00:00:00Z' })])).status).toBe(200);
+    expect((await row('mobs', 'id = ?', 'ent'))!.seen_at < '2099').toBe(true);
+  });
+
+  it('keeps a correction while the tool repeats itself, and takes the value it sees change after it', async () => {
+    await imp(alice.token, [mob('ent', { hp: 120, seen_at: later(0) })]);
+    await fix(150);
+    const again = await imp(alice.token, [hp(120, later(1))]);
+    expect(again.body.kept).toEqual([{ op: 0, field: 'hp' }]);
+    expect((await row('mobs', 'id = ?', 'ent'))!.hp).toBe(150);
+    // The correction answered what the tool already said: nothing to review.
+    expect(await report()).toMatchObject({ value: '120', open: 0 });
+
+    const changed = await imp(alice.token, [hp(200, later(2))]);
+    expect(changed.body.kept).toEqual([]);
+    expect((await row('mobs', 'id = ?', 'ent'))!.hp).toBe(200);
+    expect(await report()).toMatchObject({ value: '200', previous: '120', open: 0 });
+    // The field follows the imports again.
+    await imp(alice.token, [hp(210, later(3))]);
+    expect((await row('mobs', 'id = ?', 'ent'))!.hp).toBe(210);
+  });
+
+  it('does not take a change seen before the correction', async () => {
+    await imp(alice.token, [mob('ent', { hp: 120, seen_at: later(0) })]);
+    await fix(150);
+    await imp(alice.token, [hp(200, '2026-01-01T00:00:00Z')]);
+    expect((await row('mobs', 'id = ?', 'ent'))!.hp).toBe(150);
+    expect(await report()).toMatchObject({ value: '200', previous: '120', open: 1 });
+  });
+
+  it('holds a first report from another tool for review, and keeps it closed once a person kept theirs', async () => {
+    await imp(alice.token, [mob('ent', { hp: 120, seen_at: later(0) })]);
+    await fix(150);
+    await imp(bob.token, [hp(130, later(1))], 'ali-wiki');
+    expect((await row('mobs', 'id = ?', 'ent'))!.hp).toBe(150);
+    expect(await report('ali-wiki')).toMatchObject({ value: '130', previous: null, open: 1 });
+    await call('POST', '/v1/changes', { token: root, body: { ops: [{ table: 'game_values', key: { row_table: 'mobs', row_key: '["ent"]', field: 'hp', source: 'ali-wiki' }, set: { open: false } }] } });
+    await imp(bob.token, [hp(130, later(2))], 'ali-wiki');
+    expect(await report('ali-wiki')).toMatchObject({ open: 0 });
+    expect((await row('mobs', 'id = ?', 'ent'))!.hp).toBe(150);
+  });
+
+  it('does not recreate a row a person deleted', async () => {
+    await imp(alice.token, [mob('ent', { seen_at: later(0) })]);
+    await call('POST', '/v1/changes', { token: root, body: { ops: [{ table: 'mobs', key: { id: 'ent' }, delete: true }] } });
+    const r = await imp(alice.token, [mob('ent', { hp: 5, seen_at: later(1) })]);
+    expect(r.body.kept).toEqual([{ op: 0, field: 'deleted' }]);
+    expect(await row('mobs', 'id = ?', 'ent')).toMatchObject({ deleted: 1, hp: null });
+  });
+
+  it('lets only the server write game_values for a contributor', async () => {
+    const r = await write(alice.token, [{ table: 'game_values', key: { row_table: 'mobs', row_key: '["ent"]', field: 'hp', source: 'x' }, set: { value: '1' } }]);
+    expect(r.status).toBe(403);
+  });
+
+  it('undoing a correction lets the field follow the imports again', async () => {
+    await imp(alice.token, [mob('ent', { hp: 120, seen_at: later(0) })]);
+    await fix(150);
+    const { seq } = (await env.DB.prepare("SELECT seq FROM changes WHERE field = 'hp' AND new = 150").first<{ seq: number }>())!;
+    await call('POST', '/v1/admin/undo', { token: root, body: { seq } });
+    await imp(alice.token, [hp(125, later(1))]);
+    expect((await row('mobs', 'id = ?', 'ent'))!.hp).toBe(125);
+  });
+
+  it('undoing an import is a correction', async () => {
+    await imp(alice.token, [mob('ent', { hp: 120, seen_at: later(0) })]);
+    await imp(alice.token, [hp(999, later(1))]);
+    const { seq } = (await env.DB.prepare("SELECT seq FROM changes WHERE field = 'hp' AND new = 999").first<{ seq: number }>())!;
+    await call('POST', '/v1/admin/undo', { token: root, body: { seq } });
+    await imp(alice.token, [hp(999, later(2))]);
+    expect((await row('mobs', 'id = ?', 'ent'))!.hp).toBe(120);
+  });
+});
+
+describe('moving a row to a new key', () => {
+  const item = (id: string, set: Record<string, unknown> = {}) => ({ table: 'items', key: { id }, set: { name: 'Bottillons', ...set } });
+  const move = (from: string, to: string, token = root) =>
+    call('POST', '/v1/admin/move', { token, body: { source: 'alidhan-tools', moves: [{ table: 'items', from: { id: from }, to: { id: to } }] } });
+  const live = (table: string, where: string, ...args: unknown[]) =>
+    env.DB.prepare(`SELECT * FROM ${table} WHERE deleted = 0 AND ${where}`).bind(...args).all<Record<string, any>>().then((r) => r.results);
+
+  it('moves the row, its links and the references to it; the old key goes to the new one', async () => {
+    await write(alice.token, [
+      item('bottillons', { level: 5 }), mob('ent'),
+      { table: 'item_stats', key: { item: 'bottillons', stat: 'vitality' }, set: { value: 3 } },
+      { table: 'drops', key: { mob: 'ent', item: 'bottillons' } },
+      { table: 'quests', key: { id: 'q' }, set: { name: 'Q' } },
+      { table: 'quest_rewards', key: { quest: 'q', reward: 0 }, set: { kind: 'item', target: 'bottillons', quantity: 1 } },
+    ]);
+    const r = await move('bottillons', 'gear:242');
+    expect(r.body.moved).toEqual([{ table: 'items', from: { id: 'bottillons' }, to: { id: 'gear:242' }, merged: false, links: 2, references: 1 }]);
+    expect(await row('items', 'id = ?', 'gear:242')).toMatchObject({ name: 'Bottillons', level: 5, deleted: 0, source: 'alidhan-tools' });
+    expect(await row('items', 'id = ?', 'bottillons')).toMatchObject({ deleted: 1 });
+    expect(await live('item_stats', 'item = ?', 'gear:242')).toHaveLength(1);
+    expect(await live('drops', 'item = ?', 'gear:242')).toHaveLength(1);
+    expect(await live('drops', 'item = ?', 'bottillons')).toHaveLength(0);
+    expect((await row('quest_rewards', 'quest = ?', 'q'))!.target).toBe('gear:242');
+    // A tool still writing the old key lands on the new one, references included.
+    await write(alice.token, [item('bottillons', { level: 6 }), { table: 'drops', key: { mob: 'ent', item: 'bottillons' }, set: { tier: null } }]);
+    expect((await row('items', 'id = ?', 'gear:242'))!.level).toBe(6);
+    expect(await row('items', 'id = ?', 'bottillons')).toMatchObject({ deleted: 1, level: 5 });
+  });
+
+  it('keeps a correction a correction', async () => {
+    await call('POST', '/v1/changes', { token: alice.token, body: { source: 'alidhan-tools', import: true, ops: [item('bottillons', { level: 5, seen_at: '2026-12-01T00:00:00Z' })] } });
+    await call('POST', '/v1/changes', { token: root, body: { ops: [{ table: 'items', key: { id: 'bottillons' }, set: { level: 9 } }] } });
+    await move('bottillons', 'gear:242');
+    const again = await call('POST', '/v1/changes', { token: alice.token, body: { source: 'alidhan-tools', import: true, ops: [item('gear:242', { level: 5, seen_at: new Date().toISOString() })] } });
+    expect(again.body.kept).toEqual([{ op: 0, field: 'level' }]);
+    expect((await row('items', 'id = ?', 'gear:242'))!.level).toBe(9);
+  });
+
+  it('merges into a key already taken, and is for admins only', async () => {
+    await write(alice.token, [item('bottillons'), item('gear:242'), mob('ent'), { table: 'drops', key: { mob: 'ent', item: 'bottillons' } }]);
+    expect((await move('bottillons', 'gear:242', alice.token)).status).toBe(403);
+    const r = await move('bottillons', 'gear:242');
+    expect(r.body.moved[0]).toMatchObject({ merged: true, links: 1 });
+    expect(await live('drops', 'item = ?', 'gear:242')).toHaveLength(1);
+    expect(await live('items', 'id = ?', 'bottillons')).toHaveLength(0);
+  });
+  it('moves a dialogue (npc + dialog), its answers and the answers leading to it', async () => {
+    const at = { npc: 'questNpc:1' };
+    const answer = (dialog: unknown, option_id: string, label: string, next?: unknown) =>
+      ({ table: 'dialog_options', key: { ...at, dialog, option_id }, set: { label, ...(next ? { next } : {}) } });
+    const r0 = await write(alice.token, [{ table: 'npcs', key: { id: 'questNpc:1' }, set: { name: 'Lynus' } },
+      { table: 'quests', key: { id: 'une-quete' }, set: { name: 'Une quête' } }, { table: 'dialogs', key: { ...at, dialog: { text: 'Bonjour' } } }, { table: 'dialogs', key: { ...at, dialog: { text: 'Suite' } } },
+      { table: 'dialog_places', key: { ...at, dialog: { text: 'Bonjour' }, quest: 'une-quete' } },
+      answer({ text: 'Bonjour' }, '1', 'Oui', { text: 'Suite' }), answer({ text: 'Suite' }, '2', 'Retour', { text: 'Bonjour' })]);
+    expect(r0.body.error ?? r0.status).toBe(200);
+    const [old, other] = r0.body.keys.map((k: any) => k.key.dialog);
+    const r = await call('POST', '/v1/admin/move', { token: root, body: { source: 'alidhan-tools',
+      moves: [{ table: 'dialogs', from: { ...at, dialog: old }, to: { ...at, dialog: 'abcdef123456' } }] } });
+    expect(r.body.moved[0]).toMatchObject({ merged: false, links: 2, references: 1 });
+    expect(await live('dialogs', 'dialog = ?', old)).toHaveLength(0);
+    expect(await live('dialog_options', 'dialog = ?', 'abcdef123456')).toHaveLength(1);
+    expect(await live('dialog_places', 'dialog = ?', 'abcdef123456')).toHaveLength(1);
+    expect((await row('dialog_options', 'dialog = ?', other))!.next).toBe('abcdef123456');
+    // A tool still naming the old dialogue lands on the new one, as the answer's own key or as where an answer leads.
+    await write(alice.token, [answer(old, '3', 'Non'), answer(other, '4', 'Encore', old)]);
+    expect(await live('dialog_options', 'dialog = ?', 'abcdef123456')).toHaveLength(2);
+    expect((await row('dialog_options', "option_id = '4'"))!.next).toBe('abcdef123456');
+  });
+
+  it('keeps a correction on a reference to a moved row: the old and new keys are the same report', async () => {
+    const at = { npc: 'questNpc:1', dialog: { text: 'Bonjour' } };
+    const imp = (quest: string, seen_at: string) => call('POST', '/v1/changes', { token: alice.token, body: { source: 'alidhan-tools', import: true,
+      ops: [{ table: 'quests', key: { id: quest }, set: { name: 'Une invasion', seen_at } }, { table: 'dialogs', key: at, set: { seen_at } },
+        { table: 'dialog_places', key: { ...at, quest }, set: { step: null, seen_at } }] } });
+    await write(alice.token, [{ table: 'npcs', key: { id: 'questNpc:1' }, set: { name: 'Lynus' } }]);
+    const first = await imp('une-invasion', '2026-12-01T00:00:00Z');
+    await call('POST', '/v1/changes', { token: root, body: { ops: [{ table: 'dialog_places', key: first.body.keys[1].key, delete: true }] } });
+    await call('POST', '/v1/admin/move', { token: root, body: { source: 'alidhan-tools', moves: [{ table: 'quests', from: { id: 'une-invasion' }, to: { id: '23' } }] } });
+    const again = await imp('23', new Date().toISOString());
+    expect(again.body.kept).toEqual([{ op: 2, field: 'deleted' }]);
+    expect(await row('dialog_places', "quest = '23'")).toMatchObject({ deleted: 1 });
+  });
+
+  it('moves a recipe to its game id, with its ingredients and teachers', async () => {
+    const to = '50fc2982-1e39-11ee-a8b0-0242ac1b0002';
+    await write(alice.token, [item('bottillons'), { table: 'npcs', key: { id: 'craftsman:3' }, set: { name: 'Burk' } },
+      { table: 'recipes', key: { id: 'tanner-bottillons' }, set: { item: 'bottillons', level: 2 } },
+      { table: 'recipe_ingredients', key: { recipe: 'tanner-bottillons', item: 'bottillons' }, set: { quantity: 2 } },
+      { table: 'recipe_teachers', key: { recipe: 'tanner-bottillons', npc: 'craftsman:3' }, set: { price: 10 } }]);
+    const r = await call('POST', '/v1/admin/move', { token: root, body: { source: 'alidhan-tools',
+      moves: [{ table: 'recipes', from: { id: 'tanner-bottillons' }, to: { id: to } }] } });
+    expect(r.body.moved[0]).toMatchObject({ merged: false, links: 2 });
+    expect(await row('recipes', 'id = ?', to)).toMatchObject({ item: 'bottillons', level: 2, deleted: 0 });
+    expect(await live('recipe_ingredients', 'recipe = ?', to)).toHaveLength(1);
+    expect(await live('recipe_teachers', 'recipe = ?', to)).toHaveLength(1);
+    expect(await live('recipes', 'id = ?', 'tanner-bottillons')).toHaveLength(0);
   });
 });
 

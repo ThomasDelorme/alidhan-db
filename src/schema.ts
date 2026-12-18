@@ -15,6 +15,8 @@ export interface Field {
   refBy?: { field: string; tables: Record<string, string> };
   pattern?: RegExp;
   min?: number;
+  /** A dialogue's id: the database computes it from the text, a writer may give `{ text }` instead. */
+  dialog?: true;
 }
 
 /** A composite reference: `cols` maps local fields to the parent's key fields. */
@@ -36,6 +38,8 @@ export interface Table {
 }
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+// An item: the game's id with its kind once known (the numbers of each kind overlap), the slug of its name until then.
+const ITEM_ID = /^(?:(?:gear|potion|object|questObject):[0-9]+|[a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const GAME_ID = /^[A-Za-z0-9_-]+$/;
 const NPC_ID = /^[A-Za-z]+:[0-9]+$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -47,6 +51,7 @@ const long = (extra: Partial<Field> = {}): Field => ({ type: 'longtext', ...extr
 const int = (extra: Partial<Field> = {}): Field => ({ type: 'int', ...extra });
 const nat = (extra: Partial<Field> = {}): Field => ({ type: 'int', min: 0, ...extra });
 const ref = (table: string, extra: Partial<Field> = {}): Field => ({ type: 'text', ref: table, ...extra });
+const dialogId = (): Field => ({ type: 'text', pattern: SLUG, dialog: true });
 const list = (name: string, extra: Partial<Field> = {}): Field => ({ type: 'text', list: name, ...extra });
 
 /** What a quest can ask for or give besides items. */
@@ -54,7 +59,7 @@ const RESOURCES = ['xp', 'gold', 'ap', 'mp', 'honor'] as const;
 
 export const LISTS = [
   'classes', 'stats', 'item_categories', 'slots', 'weapon_types', 'rarities', 'jobs', 'job_grades',
-  'skill_types', 'danger_levels', 'npc_roles', 'drop_tiers', 'sources',
+  'skill_types', 'danger_levels', 'npc_roles', 'drop_tiers', 'sources', 'link_behaviours',
 ] as const;
 
 export const TABLES: Record<string, Table> = {
@@ -74,6 +79,22 @@ export const TABLES: Record<string, Table> = {
   updates: {
     key: ['date'], write: 'admin', content: false,
     fields: { date: { type: 'date' }, name: text({ required: true }), notes: long(), build: text() },
+  },
+
+  // What each tool's imports last reported for a field a person corrected, written by the server (JSON values):
+  // `value` the latest, `previous` the one before. `open`: it differs from the correction and waits for a person.
+  game_values: {
+    key: ['row_table', 'row_key', 'field', 'source'], write: 'admin', content: false,
+    fields: {
+      row_table: text(), row_key: text(), field: text(), source: text(), value: long(), previous: long(),
+      seen_at: { type: 'datetime' }, open: { type: 'bool' },
+    },
+  },
+  // Two rows of a table said by a person to be the same thing (`same`: `row_key` was merged into `other_key`, and the
+  // imports write to `other_key`) or different (`different`: not proposed again).
+  same_as: {
+    key: ['row_table', 'row_key', 'other_key'], write: 'contributor', content: false,
+    fields: { row_table: text(), row_key: text(), other_key: text(), verdict: { type: 'text', enum: ['same', 'different'], required: true } },
   },
 
   // Content
@@ -104,7 +125,7 @@ export const TABLES: Record<string, Table> = {
     key: ['id'], write: 'contributor', content: true,
     fields: {
       id: slug(), name: text({ required: true }), variant: text(), description: long(), level: nat(), hp: nat(),
-      damage: text(), danger: list('danger_levels'), gold: nat(), respawn_seconds: nat(), image: text(),
+      damage: text(), danger: list('danger_levels'), respawn_seconds: nat(), image: text(),
     },
   },
   npcs: {
@@ -117,9 +138,10 @@ export const TABLES: Record<string, Table> = {
   items: {
     key: ['id'], write: 'contributor', content: true,
     fields: {
-      id: slug(), game_id: gameId(), name: text({ required: true }), description: long(), image: text(), category: list('item_categories'),
+      id: { type: 'text', pattern: ITEM_ID }, game_id: gameId(), name: text({ required: true }), description: long(), image: text(), category: list('item_categories'),
       slot: list('slots'), weapon_type: list('weapon_types'), class: list('classes'), level: nat(), rarity: list('rarities'),
       weight: nat(), sell_price: nat(), effect: text(), requires_allegiance: { type: 'bool' },
+      link_behaviour: list('link_behaviours'), upgrade_cost: nat(),
     },
   },
   // A version of the item under the same name (a faction's colour, another stat profile): its fields and its stats
@@ -281,26 +303,33 @@ export const TABLES: Record<string, Table> = {
       quest: ref('quests'), required: ref('quests'), kind: { type: 'text', enum: ['requires', 'excludes'], required: true }, reason: text(),
     },
   },
-  // What an NPC says. Text keeps the game's {masculine|feminine} forms. `quest` and `step`: said while this step
-  // is the current one, so it completes it (no step: the one that offers the quest); `order` within that place.
+  // What an NPC says. Text keeps the game's {masculine|feminine} forms. `dialog`: computed by the database from the
+  // text (docs/data-model.md); `step_id`: the game's id, sent only for a dialogue with answers.
   // A reminder (« Où sont mes 20 X ? ») names in `variant_of` the dialogue it repeats and takes its place.
   dialogs: {
     key: ['npc', 'dialog'], write: 'contributor', content: true,
     fields: {
-      npc: ref('npcs'), dialog: slug(), text: long({ required: true }), opens: { type: 'bool' }, quest: ref('quests'), step: nat(),
-      order: nat(), variant_of: slug(),
+      npc: ref('npcs'), dialog: dialogId(), text: long({ required: true }), opens: { type: 'bool' }, variant_of: dialogId(),
+      step_id: gameId(),
     },
+    parents: [{ table: 'dialogs', cols: { npc: 'npc', variant_of: 'dialog' }, unlessEmpty: 'variant_of' }],
+  },
+  // A quest a dialogue is said in, seen in the game or set by a person: said while `step` is the current one, so it
+  // completes it (no step: it offers the quest). One row per quest: the same words can serve several.
+  dialog_places: {
+    key: ['npc', 'dialog', 'quest'], write: 'contributor', content: true,
+    fields: { npc: ref('npcs'), dialog: dialogId(), quest: ref('quests'), step: nat() },
     parents: [
+      { table: 'dialogs', cols: { npc: 'npc', dialog: 'dialog' } },
       { table: 'quest_steps', cols: { quest: 'quest', step: 'step' }, unlessEmpty: 'step' },
-      { table: 'dialogs', cols: { npc: 'npc', variant_of: 'dialog' }, unlessEmpty: 'variant_of' },
     ],
   },
-  // An answer the player can give; `next`: the NPC's dialogue it leads to. An answer that is a quest's choice
-  // names it (`quest`, `choice`, `quest_option`).
+  // An answer the player can give, by the game's id; `next`: the NPC's dialogue it leads to. An answer that is a
+  // quest's choice names it (`quest`, `choice`, `quest_option`).
   dialog_options: {
-    key: ['npc', 'dialog', 'option'], write: 'contributor', content: true,
+    key: ['npc', 'dialog', 'option_id'], write: 'contributor', content: true,
     fields: {
-      npc: ref('npcs'), dialog: slug(), option: nat(), label: text({ required: true }), next: slug(),
+      npc: ref('npcs'), dialog: dialogId(), option_id: gameId(), label: text({ required: true }), next: dialogId(),
       quest: ref('quests'), choice: nat(), quest_option: nat(),
     },
     parents: [

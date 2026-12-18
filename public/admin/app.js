@@ -14,17 +14,18 @@ const TABLE_LABELS = {
   quest_step_needs: 'Besoins des étapes', quest_rewards: 'Récompenses de quête', quest_choices: 'Choix de quête',
   quest_prereqs: 'Liens entre quêtes', quest_options: 'Options des choix', quest_step_npcs: 'PNJ des étapes',
   factions: 'Factions', item_variants: "Versions d'objets", item_variant_stats: 'Bonus des versions', dialogs: 'Dialogues', dialog_options: 'Réponses aux dialogues',
+  dialog_places: 'Places des dialogues',
 };
 const GROUPS = [
   ['Contenu', ['maps', 'mobs', 'npcs', 'items', 'skills', 'quests', 'recipes', 'factions', 'dialogs', 'zones', 'map_variants', 'item_variants']],
-  ['Liens', ['spawns', 'drops', 'warps', 'item_stats', 'item_variant_stats', 'npc_roles', 'shop_items', 'teleports', 'trainers', 'dialog_options',
+  ['Liens', ['spawns', 'drops', 'warps', 'item_stats', 'item_variant_stats', 'npc_roles', 'shop_items', 'teleports', 'trainers', 'dialog_options', 'dialog_places',
     'recipe_ingredients', 'recipe_teachers', 'quest_givers', 'quest_steps', 'quest_step_npcs', 'quest_step_needs',
     'quest_rewards', 'quest_choices', 'quest_options', 'quest_prereqs']],
   ['Référentiel', ['lists', 'events', 'event_editions', 'updates']],
 ];
 const FIELD_LABELS = {
   id: 'Identifiant', name: 'Nom', description: 'Description', image: 'Image', level: 'Niveau', hp: 'PV',
-  damage: 'Dégâts', danger: 'Danger', gold: 'Or', respawn_seconds: 'Réapparition (s)', variant: 'Variante',
+  damage: 'Dégâts', danger: 'Danger', respawn_seconds: 'Réapparition (s)', variant: 'Variante',
   map: 'Carte', x: 'X', y: 'Y', map_icon: 'Icône sur la carte', portrait: 'Portrait', category: 'Catégorie',
   slot: 'Emplacement', weapon_type: "Type d'arme", class: 'Classe', rarity: 'Rareté', weight: 'Poids',
   sell_price: 'Prix de revente', effect: 'Effet', rank: 'Rang', type: 'Type', ap_cost: 'Coût en PA',
@@ -40,9 +41,10 @@ const FIELD_LABELS = {
   created_at: 'Créé le', created_by: 'Créé par', updated_at: 'Modifié le', contributor: 'Modifié par',
   seq: 'N° de modification', deleted: 'Supprimé', question: 'Question', option: 'Option', correct: 'Bonne réponse',
   reward: 'N° de récompense', pool: 'Tirage au sort', repeatable: 'Répétable',
-  faction: 'Faction', blocked: 'Cases bloquées', free: 'Cases libres', game_id: 'Id du jeu', person: 'Personnage', requires_allegiance: 'Allégeance requise', max_upgrades: 'Améliorations max.',
+  faction: 'Faction', blocked: 'Cases bloquées', free: 'Cases libres', game_id: 'Id du jeu', person: 'Personnage', requires_allegiance: 'Allégeance requise', link_behaviour: 'Liaison', upgrade_cost: 'Coût d’amélioration', max_upgrades: 'Améliorations max.',
   gold_cost: 'Coût en or', need: 'N° de besoin', dialog: 'Dialogue', opens: 'Ouvre la conversation',
   next: 'Mène à', to_check: 'À vérifier', order: 'Ordre', variant_of: 'Rappel de', quest_option: 'Option de la quête',
+  option_id: 'Id de la réponse (jeu)', step_id: 'Id de l’étape (jeu)',
 };
 /** Fixed values as people read them. */
 const ENUM_LABELS = {
@@ -343,6 +345,13 @@ function renderLogin(error) {
   input.focus();
 }
 
+// La version de cette page, pour recharger celle mise en ligne depuis.
+const appTag = () => fetch(import.meta.url, { method: 'HEAD', cache: 'no-cache' }).then((r) => r.headers.get('etag')).catch(() => null);
+const loadedTag = appTag();
+async function newVersion() {
+  const [was, now] = await Promise.all([loadedTag, appTag()]);
+  return !!(was && now && was !== now);
+}
 async function start() {
   if (!S.token) return renderLogin();
   try {
@@ -367,7 +376,7 @@ function renderShell() {
       h('a', { class: 'brand', href: '#/' }, icon('source', 18), "Héritier de l'ombre", h('small', {}, 'base partagée')),
       quickSearch(),
       h('span', { class: 'spacer' }),
-      btn('Actualiser', { icon: 'refresh', small: true, title: 'Recharger les dernières modifications', onclick: async () => { await sync(); route(); toast('À jour'); } }),
+      btn('Actualiser', { icon: 'refresh', small: true, title: 'Recharger les dernières modifications', onclick: async () => { if (await newVersion()) return location.reload(); await sync(); route(); toast('À jour'); } }),
       h('select', { class: 'theme', title: 'Thème', onchange: (e) => setTheme(e.target.value) },
         h('option', { value: 'jeu', selected: !document.body.classList.contains('theme-sombre') }, 'Jeu (brun et or)'),
         h('option', { value: 'sombre', selected: document.body.classList.contains('theme-sombre') }, 'Sombre')),
@@ -381,7 +390,8 @@ function renderNav(active) {
     item('#/', 'home', 'Vue d’ensemble', null, active === 'home'),
     item('#/atlas', 'compass', 'Atlas des cartes', null, active === 'atlas'),
     item('#/journal', 'journal', 'Journal', null, active === 'journal'),
-    item('#/check', 'check', 'À vérifier', toCheck().length, active === 'check'),
+    item('#/check', 'check', 'À vérifier', toCheck().length + gameChanges().length, active === 'check'),
+    item('#/same', 'link', 'Doublons', duplicates().length, active === 'same'),
     S.me.role === 'admin' && item('#/contributors', 'users', 'Contributeurs', null, active === 'contributors'),
     GROUPS.map(([g, tables]) => [h('div', { class: 'group' }, g),
       tables.map((t) => item(`#/t/${t}`, TABLE_ICON[t] || 'link', tableLabel(t), live(t).length, active === t))]),
@@ -460,9 +470,12 @@ function route() {
     if (parts[0] === 'new' && T(parts[1])) return recordView(parts[1], null, JSON.parse(params.get('prefill') || '{}'));
     if (parts[0] === 'journal') return journal(params);
     if (parts[0] === 'check') return checkView();
+    if (parts[0] === 'same') return duplicatesView(params);
     if (parts[0] === 'contributors' && S.me.role === 'admin') return contributorsView();
   } catch (e) {
     console.error(e);
+    renderNav();
+    return fill($main, h('div', { class: 'banner error' }, `Cette page n'a pas pu s'afficher : ${e.message}`), h('a', { href: '#/' }, 'Retour à la vue d’ensemble'));
   }
   renderNav();
   fill($main, h('div', { class: 'banner' }, 'Page introuvable.'), h('a', { href: '#/' }, 'Retour à la vue d’ensemble'));
@@ -654,7 +667,9 @@ function recordView(table, key, prefill = {}, params = new URLSearchParams()) {
       const dirty = dirtyFields().includes(name);
       const lab = h('div', { class: 'lab' + (f.required || keyField ? ' req' : '') + (dirty ? ' dirty' : '') }, fieldLabel(name));
       let input;
-      if (keyField && !isNew && !movable) {
+      if (keyField && isNew && f.dialog && table === 'dialogs') {
+        input = h('div', { class: 'ro muted' }, 'Calculé par la base à partir du texte');
+      } else if (keyField && !isNew && !movable) {
         const link = refLink(table, name, draft[name], draft);
         const text = display(table, name, draft[name], draft) || (draft[name] === '' ? '(aucune)' : '—');
         input = h('div', { class: 'ro' }, link ? h('a', { href: link }, text) : text, ' ', name === 'id' ? '' : h('span', { class: 'mono muted' }, draft[name]));
@@ -718,11 +733,14 @@ function recordView(table, key, prefill = {}, params = new URLSearchParams()) {
     fill(errBox, );
     if (moved()) return move();
     const set = Object.fromEntries(dirtyFields().filter((k) => !t.key.includes(k)).map((k) => [k, toApi(k)]));
+    // A new dialogue is named by its text: the database gives its id.
+    const byText = isNew && table === 'dialogs';
     try {
-      const r = await write([{ table, key: keyObj(), set }]);
+      const r = await write([{ table, key: byText ? { ...keyObj(), dialog: { text: draft.text ?? '' } } : keyObj(), set }]);
       await sync();
       toast(r.changes ? `Enregistré (${r.changes} modification${r.changes > 1 ? 's' : ''})` : 'Rien n’a changé');
-      const row = get(table, t.key.map((k) => keyObj()[k]));
+      const key = r.keys?.[0]?.key ?? keyObj();
+      const row = get(table, t.key.map((k) => key[k]));
       if (isNew && row) location.hash = linkTo(table, row);
       else route();
     } catch (e) {
@@ -1106,7 +1124,8 @@ function checkChip(table, row) {
 /** Where a row to check is best seen: the quest or NPC page it belongs to, else the row itself. */
 function checkHref(table, row) {
   if (row.quest && get('quests', [row.quest]) && table.startsWith('quest_')) return linkTo('quests', get('quests', [row.quest]));
-  if (table === 'dialogs' && row.quest && get('quests', [row.quest])) return linkTo('quests', get('quests', [row.quest]));
+  const place = table === 'dialogs' && placesOf(row).find((p) => get('quests', [p.quest]));
+  if (place) return linkTo('quests', get('quests', [place.quest]));
   return linkTo(table, row);
 }
 function checkView() {
@@ -1117,7 +1136,8 @@ function checkView() {
   fill($main,
     h('div', { class: 'head' }, h('h1', {}, 'À vérifier'), h('span', { class: 'sub' }, `${all.length} ligne${all.length > 1 ? 's' : ''}`)),
     h('p', { class: 'muted' }, 'Des valeurs déduites par un outil plutôt que vues ou saisies par quelqu’un. Ouvre la ligne, corrige-la si besoin, puis marque-la comme vérifiée.'),
-    !all.length && h('div', { class: 'banner' }, 'Rien à vérifier.'),
+    gameChangesCard(),
+    !all.length && !gameChanges().length && h('div', { class: 'banner' }, 'Rien à vérifier.'),
     [...byTable].map(([table, rows]) => h('div', { class: 'card section' },
       h('div', { class: 'card-head' }, icon(TABLE_ICON[table] || 'link', 14), h('h3', {}, tableLabel(table)), h('span', { class: 'chip' }, rows.length)),
       h('div', { class: 'scroll' }, h('table', {}, h('tbody', {}, rows.map((r) => h('tr', {},
@@ -1126,8 +1146,195 @@ function checkView() {
         h('td', {}, btn('C’est vérifié', { small: true, icon: 'check', onclick: () => markChecked(table, r) }))))))))));
 }
 
+// ── Ce que les outils voient ──
+// Un champ corrigé par quelqu'un ne change que si un outil en voit une nouvelle valeur après la correction. Sinon, ce
+// qu'il voit et qui diffère de la correction attend ici.
+const gameChanges = () => live('game_values').filter((g) => g.open && T(g.row_table));
+const keyObj = (table, r) => Object.fromEntries(T(table).key.map((k) => [k, r[k]]));
+const gvKey = (g) => ({ row_table: g.row_table, row_key: g.row_key, field: g.field, source: g.source });
+const gvValue = (v) => { try { return JSON.parse(v); } catch { return undefined; } };
+async function settleGame(g, take) {
+  const key = JSON.parse(g.row_key);
+  const ops = [{ table: 'game_values', key: gvKey(g), set: { open: false } }];
+  if (take) ops.unshift({ table: g.row_table, key: Object.fromEntries(T(g.row_table).key.map((k, i) => [k, key[i]])), set: { [g.field]: gvValue(g.value) } });
+  await write(ops);
+  await sync();
+  toast(take ? 'Valeur de l’outil prise' : 'Ta valeur est gardée');
+  route();
+}
+function gameChangesCard() {
+  const list = gameChanges();
+  if (!list.length) return null;
+  const val = (g, v) => {
+    if (v == null) return '—';
+    if (v.startsWith('#')) return '(trop long)';
+    return display(g.row_table, g.field, gvValue(v), get(g.row_table, JSON.parse(g.row_key))) || '(vide)';
+  };
+  return h('div', { class: 'card section' },
+    h('div', { class: 'card-head' }, icon('refresh', 14), h('h3', {}, 'Un outil voit autre chose'), h('span', { class: 'chip' }, list.length)),
+    h('p', { class: 'muted' }, 'Ces champs ont été corrigés à la main, et un outil y voit une autre valeur. Elle n’est prise d’elle-même que si l’outil la voit changer après la correction. Prendre la sienne ou garder la tienne.'),
+    h('div', { class: 'scroll' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Ligne'), h('th', {}, 'Champ'), h('th', {}, 'Valeur actuelle'), h('th', {}, 'Outil'), h('th', {}, 'Il disait'), h('th', {}, 'Il voit'), h('th', {}))),
+      h('tbody', {}, list.map((g) => {
+        const row = get(g.row_table, JSON.parse(g.row_key));
+        return h('tr', {},
+          h('td', {}, row ? h('a', { href: checkHref(g.row_table, row) }, `${tableLabel(g.row_table)} : ${title(g.row_table, row)}`) : g.row_key),
+          h('td', {}, fieldLabel(g.field)),
+          h('td', {}, row ? display(g.row_table, g.field, row[g.field], row) || '(vide)' : '—'),
+          h('td', { class: 'muted' }, g.source),
+          h('td', { class: 'muted' }, val(g, g.previous)),
+          h('td', {}, h('b', {}, val(g, g.value))),
+          h('td', {}, !g.value.startsWith('#') && btn('Prendre la sienne', { small: true, icon: 'check', onclick: () => settleGame(g, true) }), ' ',
+            btn('Garder la mienne', { small: true, variant: 'ghost', onclick: () => settleGame(g, false) })));
+      })))));
+}
+
+// ── Doublons ──
+// Des lignes assez proches pour être la même chose : noms ou textes presque identiques (lettres, accents, chiffres et
+// ponctuation mis à part), dans le même cadre (même quête, même PNJ, même carte…). Le score est la part de groupes de
+// trois lettres en commun (coefficient de Dice).
+const normText = (s) => fold(s ?? '').replace(/<[^>]+>/g, ' ').replace(/\d+/g, '#').replace(/[^a-z#]+/g, ' ').trim();
+function trigrams(s) {
+  const t = ` ${s} `;
+  const m = new Map();
+  for (let i = 0; i < t.length - 2; i++) m.set(t.slice(i, i + 3), (m.get(t.slice(i, i + 3)) || 0) + 1);
+  return m;
+}
+function dice(a, b) {
+  let common = 0;
+  let total = 0;
+  for (const [g, n] of a) { common += Math.min(n, b.get(g) || 0); total += n; }
+  for (const n of b.values()) total += n;
+  return total ? (2 * common) / total : 0;
+}
+// Par table : le texte comparé, le cadre (seules les lignes d'un même cadre sont comparées), le score minimum, et ce
+// qui exclut une paire (deux pièces d'équipement du même nom aux images différentes sont deux objets).
+const DUPLICATE_RULES = {
+  maps: { text: (r) => r.name, group: (r) => `${r.width}x${r.height}`, min: 0.85 },
+  mobs: { text: (r) => r.name, min: 0.8 },
+  npcs: { text: (r) => r.name, group: (r) => r.map ?? '', min: 0.85 },
+  items: { text: (r) => r.name, min: 0.9, skip: (a, b) => a.category === 'gear' && a.name === b.name && a.image !== b.image },
+  skills: { text: (r) => r.name, group: (r) => r.rank ?? '', min: 0.85 },
+  quests: { text: (r) => r.name, min: 0.8 },
+  quest_steps: { text: (r) => r.text, group: (r) => r.quest, min: 0.85 },
+  dialogs: { text: (r) => r.text, group: (r) => r.npc, min: 0.75, skip: (a, b) => a.variant_of === b.dialog || b.variant_of === a.dialog },
+  recipes: { text: (r) => `${r.item} ${r.job ?? ''}`, min: 0.99 },
+};
+function duplicates() {
+  if (S.dups && S.dupsAt === S.seq) return S.dups;
+  const decided = new Set(live('same_as').flatMap((d) => [`${d.row_table}|${d.row_key}|${d.other_key}`, `${d.row_table}|${d.other_key}|${d.row_key}`]));
+  const out = [];
+  for (const [table, rule] of Object.entries(DUPLICATE_RULES)) {
+    if (!T(table)) continue;
+    const groups = new Map();
+    for (const r of live(table)) {
+      const text = normText(rule.text(r));
+      if (!text) continue;
+      const g = rule.group ? String(rule.group(r)) : '';
+      (groups.get(g) || groups.set(g, []).get(g)).push({ r, grams: trigrams(text) });
+    }
+    for (const list of groups.values()) {
+      for (let i = 0; i < list.length; i++) {
+        for (let j = i + 1; j < list.length; j++) {
+          const [a, b] = [list[i].r, list[j].r];
+          if (decided.has(`${table}|${keyOf(table, a)}|${keyOf(table, b)}`) || rule.skip?.(a, b)) continue;
+          const score = dice(list[i].grams, list[j].grams);
+          if (score >= rule.min) out.push({ table, a, b, score });
+        }
+      }
+    }
+  }
+  S.dupsAt = S.seq;
+  return (S.dups = out.sort((x, y) => y.score - x.score));
+}
+/** The writable fields of a row, as the API takes them. */
+function rowSet(table, r) {
+  const t = T(table);
+  const all = { ...t.fields, ...(t.content ? S.schema.content_fields : {}) };
+  return Object.fromEntries(Object.entries(all).filter(([k]) => !t.key.includes(k) && r[k] != null && r[k] !== '')
+    .map(([k, f]) => [k, f.type === 'bool' ? !!r[k] : r[k]]));
+}
+// Fusion : la ligne gardée prend les champs vides de l'autre ; tout ce qui pointait vers l'autre pointe vers elle (une
+// ligne dont la clé change est recréée à la nouvelle clé, sauf si elle y existe déjà) ; l'autre est supprimée, et la
+// paire notée, pour que les imports écrivent désormais sur la ligne gardée.
+async function mergeRows(table, keep, drop) {
+  const t = T(table);
+  const ops = [];
+  const fillIn = Object.fromEntries(Object.entries(rowSet(table, drop)).filter(([k]) => k !== 'to_check' && (keep[k] == null || keep[k] === '')));
+  if (Object.keys(fillIn).length) ops.push({ table, key: keyObj(table, keep), set: fillIn });
+  const changed = new Map();
+  for (const u of usages(table, drop)) {
+    for (const r of u.rows) {
+      const id = `${u.table}|${keyOf(u.table, r)}`;
+      const c = changed.get(id) || changed.set(id, { table: u.table, r, next: { ...r } }).get(id);
+      if (u.field) c.next[u.field] = keep.id;
+      else for (const [local, remote] of Object.entries(u.parentCols)) c.next[local] = keep[remote];
+    }
+  }
+  const creates = [];
+  const sets = [];
+  const deletes = [];
+  for (const { table: ut, r, next } of changed.values()) {
+    if (T(ut).key.every((k) => next[k] === r[k])) {
+      sets.push({ table: ut, key: keyObj(ut, r), set: Object.fromEntries(Object.keys(next).filter((k) => next[k] !== r[k]).map((k) => [k, next[k]])) });
+      continue;
+    }
+    const there = get(ut, T(ut).key.map((k) => next[k]));
+    if (!there || there.deleted) creates.push({ table: ut, key: keyObj(ut, next), set: rowSet(ut, next) });
+    deletes.push({ table: ut, key: keyObj(ut, r), delete: true });
+  }
+  ops.push(...creates, ...sets, ...deletes.reverse(), { table, key: keyObj(table, drop), delete: true },
+    { table: 'same_as', key: { row_table: table, row_key: keyOf(table, drop), other_key: keyOf(table, keep) }, set: { verdict: 'same' } });
+  for (let i = 0; i < ops.length; i += 200) await write(ops.slice(i, i + 200));
+  await sync();
+  toast(`Fusionné dans « ${title(table, keep)} »`);
+  route();
+}
+async function notSame(table, a, b) {
+  const [x, y] = [keyOf(table, a), keyOf(table, b)].sort();
+  await write([{ table: 'same_as', key: { row_table: table, row_key: x, other_key: y }, set: { verdict: 'different' } }]);
+  await sync();
+  route();
+}
+function pairCard({ table, a, b, score }) {
+  const t = T(table);
+  const fields = Object.keys({ ...t.fields, ...(t.content ? S.schema.content_fields : {}) })
+    .filter((k) => (a[k] != null && a[k] !== '') || (b[k] != null && b[k] !== ''));
+  const side = (r, other) => h('div', {},
+    h('a', { href: linkTo(table, r) }, h('b', {}, title(table, r))),
+    h('table', {}, h('tbody', {}, fields.map((k) => h('tr', { class: (r[k] ?? null) !== (other[k] ?? null) ? 'dirty' : '' },
+      h('td', { class: 'muted' }, fieldLabel(k)), h('td', {}, String(display(table, k, r[k], r) ?? '').slice(0, 300)))))),
+    h('div', { class: 'muted' }, `${usages(table, r).reduce((n, u) => n + u.rows.length, 0)} lignes y renvoient · ${fmtDate(r.created_at)}`));
+  return h('div', { class: 'card section' },
+    h('div', { class: 'card-head' }, icon(TABLE_ICON[table] || 'link', 14), h('h3', {}, tableLabel(table)), h('span', { class: 'chip' }, `${Math.round(score * 100)} %`)),
+    h('div', { class: 'pair' }, side(a, b), side(b, a)),
+    h('div', { class: 'pair-actions' },
+      btn('Même chose : garder la gauche', { small: true, icon: 'check', onclick: async () => (await confirmBox('Fusionner', `« ${title(table, b)} » sera fusionné dans « ${title(table, a)} » puis supprimé.`, 'Fusionner', false)) && mergeRows(table, a, b) }),
+      btn('Même chose : garder la droite', { small: true, icon: 'check', onclick: async () => (await confirmBox('Fusionner', `« ${title(table, a)} » sera fusionné dans « ${title(table, b)} » puis supprimé.`, 'Fusionner', false)) && mergeRows(table, b, a) }),
+      btn('Différents', { small: true, variant: 'ghost', onclick: () => notSame(table, a, b) })));
+}
+function duplicatesView(params) {
+  renderNav('same');
+  const all = duplicates();
+  const only = params.get('table');
+  const shown = all.filter((d) => !only || d.table === only);
+  const counts = new Map();
+  for (const d of all) counts.set(d.table, (counts.get(d.table) || 0) + 1);
+  fill($main,
+    h('div', { class: 'head' }, h('h1', {}, 'Doublons possibles'), h('span', { class: 'sub' }, `${all.length} paire${all.length > 1 ? 's' : ''}`)),
+    h('p', { class: 'muted' }, 'Des lignes assez proches pour être la même chose (nom ou texte presque identique, dans la même quête, chez le même PNJ, sur une carte de même taille…). « Même chose » fusionne les deux ; « Différents » ne la propose plus.'),
+    h('div', { class: 'chips' },
+      h('a', { href: '#/same', class: 'chip' + (only ? '' : ' hi') }, 'Tout'),
+      [...counts].map(([table, n]) => h('a', { href: `#/same?table=${table}`, class: 'chip' + (only === table ? ' hi' : '') }, `${tableLabel(table)} ${n}`))),
+    !shown.length && h('div', { class: 'banner' }, 'Aucun doublon possible.'),
+    shown.slice(0, 50).map(pairCard),
+    shown.length > 50 && h('p', { class: 'muted' }, `Et ${shown.length - 50} autres : traite d'abord celles-ci.`));
+}
+
 // ── Dialogues ──
-const byOrder = (a, b) => (a.step ?? -1) - (b.step ?? -1) || (a.order ?? 999) - (b.order ?? 999) || a.dialog.localeCompare(b.dialog);
+/** The quests a dialogue is said in. */
+const placesOf = (d) => live('dialog_places').filter((p) => p.npc === d.npc && p.dialog === d.dialog);
+const byOptionId = (a, b) => Number(a.option_id) - Number(b.option_id) || String(a.option_id).localeCompare(String(b.option_id));
 /**
  * One dialogue as the player meets it: its text, its reminders (said instead until the step is done), and each
  * answer with the dialogue it leads to, shown in place when that one has no place of its own.
@@ -1136,15 +1343,15 @@ function dialogBlock(d, { showNpc = false, showQuest = false, seen = new Set(), 
   seen.add(`${d.npc}|${d.dialog}`);
   // What comes just before, when it has no place of its own: the opening line whose answer leads here.
   const before = leadIn ? live('dialog_options').filter((o) => o.npc === d.npc && o.next === d.dialog)
-    .map((o) => ({ o, from: get('dialogs', [o.npc, o.dialog]) })).filter(({ from }) => from && from.quest == null && from.variant_of == null) : [];
+    .map((o) => ({ o, from: get('dialogs', [o.npc, o.dialog]) })).filter(({ from }) => from && !placesOf(from).length && from.variant_of == null) : [];
   const mine = live('dialogs').filter((x) => x.npc === d.npc);
   const reminders = mine.filter((x) => x.variant_of === d.dialog);
-  const answers = live('dialog_options').filter((o) => o.npc === d.npc && o.dialog === d.dialog).sort((a, b) => a.option - b.option);
+  const answers = live('dialog_options').filter((o) => o.npc === d.npc && o.dialog === d.dialog).sort(byOptionId);
   const head = h('div', { class: 'qhead' },
     showNpc && h('a', { class: 'chip npc', href: linkTo('npcs', get('npcs', [d.npc]) || { id: d.npc }) }, refLabel('npcs', d.npc)),
     d.opens && h('span', { class: 'chip' }, 'Début de conversation'),
-    showQuest && d.quest && h('a', { class: 'chip', href: linkTo('quests', get('quests', [d.quest]) || { id: d.quest }) },
-      `${refLabel('quests', d.quest)}${d.step != null ? ` · étape ${d.step}` : ' · propose la quête'}`),
+    showQuest && placesOf(d).map((p) => h('a', { class: 'chip', href: linkTo('quests', get('quests', [p.quest]) || { id: p.quest }) },
+      `${refLabel('quests', p.quest)}${p.step != null ? ` · étape ${p.step}` : ' · propose la quête'}`)),
     checkChip('dialogs', d),
     h('a', { class: 'muted', href: linkTo('dialogs', d), title: 'Modifier' }, icon('edit', 12)));
   return h('div', { class: 'card dialog', id: `dlg-${d.npc}-${d.dialog}` }, head,
@@ -1158,7 +1365,7 @@ function dialogBlock(d, { showNpc = false, showQuest = false, seen = new Set(), 
     }),
     answers.map((o) => {
       const next = o.next && get('dialogs', [d.npc, o.next]);
-      const inline = next && next.quest == null && next.variant_of == null && !seen.has(`${next.npc}|${next.dialog}`) && seen.size < 40;
+      const inline = next && !placesOf(next).length && next.variant_of == null && !seen.has(`${next.npc}|${next.dialog}`) && seen.size < 40;
       return h('div', { class: 'dopt' }, '» ', o.label,
         o.quest_option != null && h('span', { class: 'chip hi' }, 'choix de la quête'),
         next && !inline && h('a', { class: 'muted', href: '#', onclick: (e) => { e.preventDefault(); document.getElementById(`dlg-${next.npc}-${next.dialog}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, ' → suite'),
@@ -1175,15 +1382,18 @@ function dialogTree(npc) {
   if (!all.length) return null;
   const after = followUps(npc.id);
   const seen = new Set();
-  const top = all.filter((d) => d.variant_of == null && (d.quest != null || !after.has(d.dialog)));
-  const quests = [...new Set(top.filter((d) => d.quest).map((d) => d.quest))];
-  const others = top.filter((d) => d.quest == null).sort((a, b) => (b.opens ? 1 : 0) - (a.opens ? 1 : 0));
+  const places = live('dialog_places').filter((p) => p.npc === npc.id);
+  const placed = new Set(places.map((p) => p.dialog));
+  const top = all.filter((d) => d.variant_of == null && (placed.has(d.dialog) || !after.has(d.dialog)));
+  const quests = [...new Set(places.map((p) => p.quest))];
+  const others = top.filter((d) => !placed.has(d.dialog)).sort((a, b) => (b.opens ? 1 : 0) - (a.opens ? 1 : 0));
   return h('div', { class: 'section' },
     h('div', { class: 'section-head' }, h('h3', {}, `Dialogues (${all.length})`),
       btn('Ajouter', { icon: 'plus', small: true, href: `#/new/dialogs?prefill=${encodeURIComponent(JSON.stringify({ npc: npc.id }))}` })),
     quests.map((q) => h('div', { class: 'dialogs' }, h('h4', {}, h('a', { href: linkTo('quests', get('quests', [q]) || { id: q }) }, refLabel('quests', q))),
-      top.filter((d) => d.quest === q).sort(byOrder).map((d) => [
-        h('div', { class: 'muted small' }, d.step == null ? 'Propose la quête' : `Pendant l’étape ${d.step}`), dialogBlock(d, { seen })]))),
+      places.filter((p) => p.quest === q).sort((a, b) => (a.step ?? -1) - (b.step ?? -1)).map((p) => [p, get('dialogs', [p.npc, p.dialog])])
+        .filter(([, d]) => d && d.variant_of == null).map(([p, d]) => [
+          h('div', { class: 'muted small' }, p.step == null ? 'Propose la quête' : `Pendant l’étape ${p.step}`), dialogBlock(d, { seen })]))),
     others.length > 0 && h('div', { class: 'dialogs' }, quests.length > 0 && h('h4', {}, 'Hors quête'), others.map((d) => dialogBlock(d, { seen }))));
 }
 
@@ -1462,9 +1672,10 @@ function questWalkthrough(q) {
     })),
     add('Option', 'quest_options', { quest: q.id, choice: c.choice, option: options.filter((o) => o.choice === c.choice).length }));
 
-  const qDialogs = live('dialogs').filter((d) => d.quest === q.id && d.variant_of == null);
+  const qPlaces = live('dialog_places').filter((p) => p.quest === q.id);
   const said = (step) => {
-    const list = qDialogs.filter((d) => (d.step ?? null) === step).sort(byOrder);
+    const list = qPlaces.filter((p) => (p.step ?? null) === step).map((p) => get('dialogs', [p.npc, p.dialog]))
+      .filter((d) => d && d.variant_of == null).sort((a, b) => a.npc.localeCompare(b.npc) || a.dialog.localeCompare(b.dialog));
     if (!list.length) return null;
     const unsure = list.filter((d) => d.to_check || live('dialogs').some((r) => r.npc === d.npc && r.variant_of === d.dialog && r.to_check)).length;
     return h('details', { class: 'qdialogs' }, h('summary', {}, `Dialogues (${list.length})`, unsure > 0 && h('span', { class: 'chip warn' }, `${unsure} à vérifier`)),

@@ -1,8 +1,8 @@
 // Imports alidhan-tools data through the API: the encyclopedia export (wiki/build.mjs) for the structure and the
 // manual corrections, the extras (scripts/extract-alidhan-tools.ts) for images, exact HP and game ids.
 // With ali-wiki's mobs.json, adds their values for mobs we have seen, where they agree with our records.
-// Usage: DB_URL=https://… DB_TOKEN=adb_… node scripts/import-alidhan-tools.ts <data.json> <extras.json> [mobs.json] [--dry|--preview]
-// Runs again safely: missing values are filled and our own follow the game; what a person or a partner set stays.
+// Usage: DB_URL=https://… DB_TOKEN=adb_… node scripts/import-alidhan-tools.ts <data.json> <extras.json> [mobs.json] --seen-at=<ISO> [--dry|--preview]
+// `--seen-at`: when the newest record of the export was seen. Sent as an import: the server keeps what a person corrected.
 import { readFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
@@ -11,11 +11,12 @@ const dry = args.includes('--dry');
 const markChecks = args.includes('--mark-checks');
 // Prints what would be written to the live database, without writing it.
 const preview = args.includes('--preview');
+const seenAt = args.find((a) => a.startsWith('--seen-at='))?.slice('--seen-at='.length);
 const [file, extrasFile, aliwikiFile] = args.filter((a) => !a.startsWith('--'));
 const url = process.env.DB_URL;
 const token = process.env.DB_TOKEN;
-if (!file || !extrasFile || (!dry && (!url || !token))) {
-  console.error('Usage: DB_URL=… DB_TOKEN=… node scripts/import-alidhan-tools.ts <data.json> <extras.json> [mobs.json] [--dry]');
+if (!file || !extrasFile || (!dry && (!url || !token || !seenAt || Number.isNaN(Date.parse(seenAt))))) {
+  console.error('Usage: DB_URL=… DB_TOKEN=… node scripts/import-alidhan-tools.ts <data.json> <extras.json> [mobs.json] --seen-at=<ISO> [--dry]');
   process.exit(1);
 }
 const d = JSON.parse(readFileSync(file, 'utf8'));
@@ -36,7 +37,7 @@ const TABLE_ORDER = [
   'lists', 'events', 'factions', 'maps', 'items', 'item_variants', 'item_variant_stats', 'mobs', 'npcs', 'skills', 'quests', 'recipes',
   'item_stats', 'spawns', 'drops', 'warps', 'npc_roles', 'shop_items', 'teleports', 'trainers',
   'recipe_ingredients', 'recipe_teachers', 'quest_givers', 'quest_choices', 'quest_options', 'quest_steps',
-  'quest_step_npcs', 'quest_step_needs', 'quest_rewards', 'quest_prereqs', 'dialogs', 'dialog_options',
+  'quest_step_npcs', 'quest_step_needs', 'quest_rewards', 'quest_prereqs', 'dialogs', 'dialog_places', 'dialog_options',
 ];
 const rows = new Map<string, { table: string; key: Record<string, unknown>; set: Record<string, unknown> }>();
 function put(table: string, key: Record<string, unknown>, set: Record<string, unknown> = {}) {
@@ -103,16 +104,22 @@ const map = (id: string, name?: string) => {
   put('maps', { id: String(id) }, { name: mapName.get(String(id)) ?? name ?? `Carte ${id}` });
   return String(id);
 };
+// An item's id is the game's (`potion:133`) once its name was seen with exactly one, the slug of its name until then.
+// A row still under its old id then moves to the new one (`moves`, done before sending).
+const moves = new Map<string, string>();
 const item = (name: string, set: Record<string, unknown> = {}) => {
   if (pieces.has(name)) return pieceOf(name).id;
-  const id = slug(name);
-  put('items', { id }, { name, image: x.items[name], ...set });
+  const ids: string[] = x.itemIds?.[name] ?? [];
+  const id = ids.length === 1 ? ids[0] : slug(name);
+  if (id !== slug(name)) moves.set(slug(name), id);
+  put('items', { id }, { name, image: x.items[name], game_id: ids.length === 1 ? ids[0].split(':')[1] : undefined, ...set });
   return id;
 };
 // Equipment: each piece the extract found is its own item, `<name slug>-<code>`. A piece already in the database
 // under another id (bonuses changed by the game) keeps it: same game id, or the only row of that name with its image.
 // The live database, read once (D1 bills each row read).
 const live: Record<string, Record<string, any>[]> = url ? ((await (await fetch(`${url}/v1/dump`)).json()) as any).tables : {};
+const schema: any = url ? await (await fetch(`${url}/v1/schema`)).json() : { tables: {} };
 const liveGear = (live.items ?? []).filter((r) => r.category === 'gear' && !r.deleted);
 const pieces = new Map<string, { id: string; image?: string; gameIds: string[]; [k: string]: any }[]>();
 for (const [name, list] of Object.entries<any[]>(x.gear ?? {})) {
@@ -127,7 +134,10 @@ for (const [name, list] of Object.entries<any[]>(x.gear ?? {})) {
         ?? (list.filter((q) => q.image === p.image).length === 1 ? free.filter((r) => r.image === p.image) : []).find((_, i, a) => a.length === 1);
       if (old) taken.add((id = old.id));
     }
-    return { ...p, id };
+    // The game id, once known, is the id.
+    const game = p.gameIds.length === 1 ? p.gameIds[0] : undefined;
+    if (game && game !== id) moves.set(id, game);
+    return { ...p, id: game ?? id };
   }));
 }
 // The piece a name designates: the one with the game id or the image given, else the first, to check.
@@ -146,16 +156,24 @@ const npc = (key: string) => {
   put('npcs', { id: key }, { name, map_icon: x.npcs[key], person: d.npcNames[key] ? slug(name) : undefined });
   return key;
 };
-// Keyed by the slug of the name, so learning the game's id later only fills `game_id`.
+// Keyed by the game's id (`20`), by the slug of the name until it is seen; then moved.
+const skillMoves = new Map<string, string>();
 const skill = (name: string) => {
   const rank = / (I|II|III|IV|V|VI)$/.exec(name);
-  const id = slug(rank ? `${name.slice(0, rank.index)} ${ROMAN[rank[1]]}` : name);
-  put('skills', { id }, { name, game_id: x.skills[name]?.id != null ? String(x.skills[name].id) : undefined, rank: rank ? ROMAN[rank[1]] : undefined, image: x.skills[name]?.image });
+  const named = slug(rank ? `${name.slice(0, rank.index)} ${ROMAN[rank[1]]}` : name);
+  const game = x.skills[name]?.id != null ? String(x.skills[name].id) : undefined;
+  if (game) skillMoves.set(named, game);
+  const id = game ?? named;
+  put('skills', { id }, { name, game_id: game, rank: rank ? ROMAN[rank[1]] : undefined, image: x.skills[name]?.image });
   return id;
 };
+// Keyed by the game's id, by the slug of the name until it is seen; then moved.
+const questMoves = new Map<string, string>();
 const quest = (name: string) => {
-  const id = slug(name);
-  put('quests', { id }, { name, game_id: x.quests[name] });
+  const game = x.quests[name] != null ? String(x.quests[name]) : undefined;
+  if (game) questMoves.set(slug(name), game);
+  const id = game ?? slug(name);
+  put('quests', { id }, { name, game_id: game });
   return id;
 };
 
@@ -178,14 +196,24 @@ for (const m of d.maps) {
   }
 }
 
+// What the game says of an item beyond its sheet: faction required, binding, upgrade cost.
+const itemDetails = (name: string) => {
+  const f = x.itemInfo[name] ?? {};
+  return {
+    requires_allegiance: f.requiresAllegiance, link_behaviour: listValue('link_behaviours', f.linkBehaviour),
+    upgrade_cost: f.upgradeCost,
+  };
+};
 for (const i of d.items) {
   if (pieces.has(i.name)) {
+    // The name's own values (level, rarity…) are those of one of its pieces: given only when it has one piece.
+    const solo = pieces.get(i.name)!.length === 1 ? i : {};
     for (const p of pieces.get(i.name)!) {
       put('items', { id: p.id }, {
         name: i.name, image: p.image, description: p.description, category: listValue('item_categories', i.cat), slot: listValue('slots', i.slot),
-        weapon_type: listValue('weapon_types', i.type), class: listValue('classes', i.cls), level: p.level ?? i.level,
-        rarity: listValue('rarities', p.rarity ?? i.rarity), weight: p.weight ?? i.weight, sell_price: p.sell ?? i.sell, event: event(i.event),
-        edition: edition(i.event), requires_allegiance: x.itemInfo[i.name]?.requiresAllegiance,
+        weapon_type: listValue('weapon_types', i.type), class: listValue('classes', i.cls), level: p.level ?? solo.level,
+        rarity: listValue('rarities', p.rarity ?? solo.rarity), weight: p.weight ?? solo.weight, sell_price: p.sell ?? solo.sell, event: event(i.event),
+        edition: edition(i.event), ...itemDetails(i.name),
         game_id: p.gameIds.length === 1 ? p.gameIds[0].split(':')[1] : undefined,
       });
       for (const [stat, value] of Object.entries<number>(p.stats ?? {})) if (value) put('item_stats', { item: p.id, stat: listValue('stats', stat) }, { value });
@@ -200,7 +228,7 @@ for (const i of d.items) {
     image: x.items[i.name], description: i.desc, category: listValue('item_categories', i.cat), slot: listValue('slots', i.slot),
     weapon_type: listValue('weapon_types', i.type), class: listValue('classes', i.cls), level: i.level,
     rarity: listValue('rarities', i.rarity), weight: i.weight, sell_price: i.sell, event: event(i.event), edition: edition(i.event),
-    requires_allegiance: x.itemInfo[i.name]?.requiresAllegiance,
+    ...itemDetails(i.name),
   });
   for (const [stat, value] of Object.entries(i.stats ?? {})) {
     if (value) put('item_stats', { item: id, stat: listValue('stats', stat) }, { value });
@@ -236,7 +264,7 @@ for (const m of d.monsters) {
   const id = slug(m.name);
   const e = x.mobs[m.name] ?? {};
   put('mobs', { id }, {
-    name: m.name, description: m.desc, gold: m.gold,
+    name: m.name, description: m.desc,
     image: e.image, hp: e.hp, level: e.level, respawn_seconds: measuredRespawn(m.name),
   });
   for (const l of m.locs ?? []) {
@@ -282,9 +310,12 @@ for (const s of d.skills) {
   for (const t of s.taughtBy ?? []) put('trainers', { npc: npc(t.npc), skill: id }, { price: t.price, min_level: t.minLevel });
 }
 
+// Recipes only seen in a teacher's list have no game id: job + result instead, moved once the game id is seen.
+const recipeSlug = (r: any) => slug(`${r.job} ${r.result}`);
+const recipeIds = new Map<string, string[]>();
+for (const r of d.recipes) if (!r.id.startsWith('npc:')) recipeIds.set(recipeSlug(r), [...(recipeIds.get(recipeSlug(r)) ?? []), r.id]);
 for (const r of d.recipes) {
-  // Recipes only seen in a teacher's list have no game id: job + result instead.
-  r.id = r.id.startsWith('npc:') ? slug(`${r.job} ${r.result}`) : r.id;
+  r.id = r.id.startsWith('npc:') ? recipeSlug(r) : r.id;
   const result = pieces.has(r.result) ? pieceOf(r.result, x.recipeGear[r.id]) : { id: item(r.result) };
   put('recipes', { id: r.id }, {
     item: result.id, to_check: result.to_check, job: listValue('jobs', r.job), grade: listValue('job_grades', r.grade), level: r.level,
@@ -323,7 +354,11 @@ for (const q of d.quests) {
   for (const g of q.givers ?? []) put('quest_givers', { quest: id, npc: npc(g) });
   steps.forEach((s: any, step: number) => {
     const [main, ...others] = s.npcs ?? [];
-    put('quest_steps', { quest: id, step }, { text: s.text, npc: main ? npc(main) : undefined });
+    // A step of one path only carries the choice and the option leading to it.
+    put('quest_steps', { quest: id, step }, {
+      text: s.text, npc: main ? npc(main) : undefined, choice: s.path?.choice, option: s.path?.option,
+      to_check: s.path ? 'Chemin déduit : seuls des persos ayant pris cette réponse ont vu cette étape.' : undefined,
+    });
     for (const n of others) put('quest_step_npcs', { quest: id, step, npc: npc(n) });
     let need = 0;
     const cls = classOf(q.name, s.needs ?? []);
@@ -389,22 +424,17 @@ for (const group of x.exclusive ?? []) {
   for (const a of group) for (const b of group) if (a !== b) put('quest_prereqs', { quest: quest(a), required: quest(b) }, { kind: 'excludes' });
 }
 
-// Dialogues, in the order the tool places them in each quest: by step ('-1': the one offering the quest), then in
-// the order first seen. A place the tool deduced is marked to check. Reminders follow the dialogue they repeat.
-const placed = new Set<string>();
+// Where each dialogue is said: the quest and step the tool places it at ('-1': it offers the quest). Only places seen
+// in the game; one the tool deduced stays out. Reminders follow the dialogue they repeat.
+const questsOf = new Map<string, string[]>();
 for (const q of d.quests) {
-  const count = new Map<number, number>();
   for (const p of q.dialogs ?? []) {
     const id = x.dialogIds[p.key];
     const g = id && x.dialogs[`${p.key.split('|')[0]}|${id}`];
-    if (!g || placed.has(`${g.npc}|${id}`)) continue;
-    placed.add(`${g.npc}|${id}`);
-    const order = count.get(p.step) ?? 0;
-    count.set(p.step, order + 1);
-    put('dialogs', { npc: npc(g.npc), dialog: id }, {
-      quest: quest(q.name), step: p.step >= 0 ? p.step : undefined, order,
-      to_check: p.deduced ? 'Place dans la quête déduite par l’outil (la quête en cours quand le PNJ l’a dit).' : undefined,
-    });
+    if (!g || p.deduced) continue;
+    put('dialog_places', { npc: npc(g.npc), dialog: id, quest: quest(q.name) }, { step: p.step >= 0 ? p.step : undefined });
+    const k = `${g.npc}|${id}`;
+    questsOf.set(k, [...new Set([...(questsOf.get(k) ?? []), quest(q.name)!])]);
   }
 }
 const reminder = new Map<string, string>();
@@ -414,20 +444,20 @@ for (const [key, main] of Object.entries<string>(d.dialogVariants ?? {})) {
 }
 const dialogs = Object.values<any>(x.dialogs).sort((a, b) => Number(reminder.has(`${a.npc}|${a.id}`)) - Number(reminder.has(`${b.npc}|${b.id}`)));
 for (const g of dialogs) {
-  put('dialogs', { npc: npc(g.npc), dialog: g.id }, { text: g.text, opens: g.opens || undefined, variant_of: reminder.get(`${g.npc}|${g.id}`) });
+  put('dialogs', { npc: npc(g.npc), dialog: g.id }, { text: g.text, opens: g.opens || undefined, variant_of: reminder.get(`${g.npc}|${g.id}`), step_id: g.stepId });
 }
-// Answers; one whose words are those of a quest's option is that choice.
-const questOf = new Map<string, string>();
-for (const [k, r] of rows) if (r.table === 'dialogs' && r.set.quest) questOf.set(`${r.key.npc}|${r.key.dialog}`, r.set.quest as string);
+// Answers, by the game's id; one whose words are those of an option of the dialogue's quest is that choice.
 const optionRows = [...rows.values()].filter((r) => r.table === 'quest_options');
 for (const g of dialogs) {
-  g.options.forEach((label: string, option: number) => {
-    const next = g.next[option];
-    const q = questOf.get(`${g.npc}|${g.id}`);
-    const qo = q ? optionRows.find((r) => r.key.quest === q && r.set.label === label) : undefined;
-    put('dialog_options', { npc: g.npc, dialog: g.id, option }, {
+  g.options.forEach((label: string, n: number) => {
+    const optionId = g.optionIds?.[label];
+    if (!optionId) return;
+    const next = g.next[n];
+    const qs = questsOf.get(`${g.npc}|${g.id}`) ?? [];
+    const qo = optionRows.find((r) => qs.includes(r.key.quest as string) && r.set.label === label);
+    put('dialog_options', { npc: g.npc, dialog: g.id, option_id: optionId }, {
       label, next: next && x.dialogs[`${g.npc}|${next}`] ? next : undefined,
-      quest: qo ? q : undefined, choice: qo?.key.choice, quest_option: qo?.key.option,
+      quest: qo?.key.quest, choice: qo?.key.choice, quest_option: qo?.key.option,
     });
   });
 }
@@ -458,6 +488,42 @@ if (aliwikiFile) {
   }
 }
 
+// Rows a person said are the same (`same_as`): what we send for the merged row goes to the one kept, and so do the
+// references to it, single (`item`) or composite (a step's quest and number).
+const alias = new Map<string, string>();
+for (const r of live.same_as ?? []) if (r.verdict === 'same' && !r.deleted) alias.set(`${r.row_table}|${r.row_key}`, r.other_key);
+const kept = (table: string, key: unknown[]) => {
+  let k = JSON.stringify(key);
+  for (let n = 0; alias.has(`${table}|${k}`) && n < 8; n++) k = alias.get(`${table}|${k}`)!;
+  return JSON.parse(k) as unknown[];
+};
+if (alias.size) {
+  const moved = new Map<string, { table: string; key: Record<string, unknown>; set: Record<string, unknown> }>();
+  for (const r of rows.values()) {
+    const t = schema.tables[r.table];
+    const all: Record<string, unknown> = { ...r.key, ...r.set };
+    for (const [f, def] of Object.entries<any>(t.fields)) {
+      const target = def.ref ?? (def.refBy ? def.refBy.tables[String(all[def.refBy.field])] : undefined);
+      if (target && schema.tables[target] && all[f] != null) all[f] = kept(target, [all[f]])[0];
+    }
+    for (const p of t.parents ?? []) {
+      const parentKey: string[] = schema.tables[p.table].key;
+      const local = parentKey.map((pk) => Object.keys(p.cols).find((c) => p.cols[c] === pk)!);
+      if (local.some((c) => all[c] == null || all[c] === '')) continue;
+      kept(p.table, local.map((c) => all[c])).forEach((v, i) => (all[local[i]] = v));
+    }
+    kept(r.table, t.key.map((k: string) => all[k])).forEach((v, i) => (all[t.key[i]] = v));
+    const key = Object.fromEntries(t.key.map((k: string) => [k, all[k]]));
+    const set = Object.fromEntries(Object.keys(r.set).map((k) => [k, all[k]]));
+    const id = r.table + JSON.stringify(key);
+    const prev = moved.get(id);
+    if (prev) for (const [k, v] of Object.entries(set)) prev.set[k] ??= v;
+    else moved.set(id, { table: r.table, key, set });
+  }
+  rows.clear();
+  for (const [id, r] of moved) rows.set(id, r);
+}
+
 const ordered = (m: typeof rows) => [...m.values()]
   .sort((a, b) => TABLE_ORDER.indexOf(a.table) - TABLE_ORDER.indexOf(b.table))
   .map((r) => (Object.keys(r.set).length ? r : { table: r.table, key: r.key }));
@@ -470,67 +536,59 @@ if (report.length) console.log('Écarts avec ali-wiki :\n  ' + report.join('\n  
 if (questReport.length) console.log('Quêtes :\n  ' + questReport.join('\n  '));
 if (dry) process.exit(0);
 
-// Cell bitmaps grow as the maps are walked: ours are added to the live ones, a cell seen both ways stays blocked.
+// Cell bitmaps: where we have seen a cell, what we saw last wins (the game moves obstacles); elsewhere the live ones
+// stay. Many cells changing at once: the map has probably changed, to check.
 const bits = (b64?: unknown) => (typeof b64 === 'string' ? Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)) : new Uint8Array(0));
 const orBits = (a?: unknown, b?: unknown) => {
   const [x, y] = [bits(a), bits(b)];
   return Uint8Array.from({ length: Math.max(x.length, y.length) }, (_, i) => (x[i] ?? 0) | (y[i] ?? 0));
 };
 const b64 = (bytes: Uint8Array) => (bytes.some((v) => v) ? btoa(String.fromCharCode(...bytes)) : undefined);
+const CHANGED_CELLS = 6;
 function grownCells(row: Record<string, unknown>, set: Record<string, unknown>) {
-  const blocked = orBits(row.blocked, set.blocked);
-  const free = orBits(row.free, set.free).map((v, i) => v & ~(blocked[i] ?? 0));
+  const [lb, lf, ob, of] = [row.blocked, row.free, set.blocked, set.free].map(bits);
+  const n = Math.max(lb.length, lf.length, ob.length, of.length);
+  const at = (b: Uint8Array, i: number) => b[i] ?? 0;
+  const blocked = Uint8Array.from({ length: n }, (_, i) => (at(lb, i) & ~at(of, i)) | at(ob, i));
+  const free = Uint8Array.from({ length: n }, (_, i) => ((at(lf, i) & ~at(ob, i)) | at(of, i)) & ~blocked[i]);
+  let flipped = 0;
+  for (let i = 0; i < n; i++) for (let v = (at(lb, i) & at(of, i)) | (at(lf, i) & at(ob, i)); v; v &= v - 1) flipped++;
   const out: Record<string, unknown> = {};
-  for (const [k, v] of [['blocked', b64(blocked)], ['free', b64(free)]] as const) if (v && v !== row[k]) out[k] = v;
+  for (const [k, v] of [['blocked', b64(blocked)], ['free', b64(free)]] as const) if ((v ?? null) !== (row[k] ?? null)) out[k] = v ?? null;
+  if (flipped >= CHANGED_CELLS) out.to_check = `La carte semble avoir changé : ${flipped} cases passées de bloquées à libres ou l'inverse.`;
   return out;
 }
 
-// The tools this import writes as. A field last changed by anyone else (a person in the admin, a partner) is theirs.
-const TOOLS = ['alidhan-tools', 'ali-wiki'];
-async function othersChanges() {
-  const fields = new Set<string>();
-  let before = Number.MAX_SAFE_INTEGER;
-  for (;;) {
-    const q = `recent=1&limit=1000&before=${before}&${TOOLS.map((t) => `not_source=${t}`).join('&')}`;
-    const r = await fetch(`${url}/v1/history?${q}`, { headers: { authorization: `Bearer ${token}` } });
-    if (!r.ok) throw new Error(`history: ${r.status}`);
-    const { changes } = (await r.json()) as { changes: { seq: number; tbl: string; key: string; field: string }[] };
-    for (const c of changes) fields.add(`${c.tbl}|${c.key}|${c.field}`);
-    if (changes.length < 1000) return fields;
-    before = changes[changes.length - 1].seq;
-  }
-}
 const same = (a: unknown, b: unknown) => (a === true ? 1 : a === false ? 0 : a) === (b === true ? 1 : b === false ? 0 : b);
 
 async function send(source: string, all: any[], fresh = false) {
-  // Empty fields are filled, and our own values follow the game; a field someone else changed is never written again,
-  // even emptied, nor a row someone deleted.
+  // Only what differs from the database is sent. A field or a row a person corrected is the server's call (import).
   const tables = fresh ? ((await (await fetch(`${url}/v1/dump`)).json()) as any).tables as Record<string, Record<string, unknown>[]> : live;
-  const schema: any = await (await fetch(`${url}/v1/schema`)).json();
-  const theirs = await othersChanges();
   const existing = new Map<string, Record<string, unknown>>();
   for (const [t, list] of Object.entries(tables)) {
     for (const row of list) existing.set(t + JSON.stringify(Object.fromEntries(schema.tables[t].key.map((k: string) => [k, row[k]]))), row);
   }
   const todo = all.flatMap((o: any) => {
-    const id = `${o.table}|${JSON.stringify(schema.tables[o.table].key.map((k: string) => o.key[k]))}`;
     const row = existing.get(o.table + JSON.stringify(o.key));
-    if (!row) return theirs.has(`${id}|deleted`) ? [] : [o];
+    if (!row) return [o];
     const set = Object.fromEntries(Object.entries(o.set ?? {}).filter(([k, v]) =>
-      !theirs.has(`${id}|${k}`) && (row[k] === null || row[k] === undefined || (!same(row[k], v) && k !== 'blocked' && k !== 'free'))));
+      row[k] === null || row[k] === undefined || (!same(row[k], v) && k !== 'blocked' && k !== 'free')));
     // A field whose meaning depends on one that changes (a reward's target on its kind) is cleared with it.
     for (const [f, def] of Object.entries<any>(schema.tables[o.table].fields)) {
-      if (def.refBy && def.refBy.field in set && !(f in (o.set ?? {})) && row[f] != null && !theirs.has(`${id}|${f}`)) set[f] = null;
+      if (def.refBy && def.refBy.field in set && !(f in (o.set ?? {})) && row[f] != null) set[f] = null;
     }
-    if (o.table === 'maps') Object.assign(set, grownCells(row, o.set ?? {}));
+    if (o.table === 'maps') {
+      Object.assign(set, grownCells(row, o.set ?? {}));
+    }
     // Danger depends on the viewer's level, not on the mob: what we gave before is taken back.
-    if (o.table === 'mobs' && row.danger != null && !theirs.has(`${id}|danger`)) set.danger = null;
+    if (o.table === 'mobs' && row.danger != null) set.danger = null;
     // An NPC named in the admin, not in our export: its `person` comes from that name.
     if (o.table === 'npcs' && row.person == null && typeof row.name === 'string' && row.name !== row.id) set.person = slug(row.name);
     // A cleared `to_check` means a person checked the row: set again only with a newly deduced value.
     if ('to_check' in set && !markChecks && Object.keys(set).length === 1) delete set.to_check;
     return Object.keys(set).length ? [{ ...o, set }] : [];
   });
+  for (const o of todo) if (schema.tables[o.table].content) o.set = { ...o.set, seen_at: seenAt };
   console.log(`${source}: ${todo.length} rows to write`);
   if (preview) {
     for (const o of todo) console.log(`  ${o.table} ${JSON.stringify(o.key)} ${JSON.stringify(o.set ?? {})}`);
@@ -542,7 +600,7 @@ async function send(source: string, all: any[], fresh = false) {
       const r = await fetch(`${url}/v1/changes`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ source, ops: chunk }),
+        body: JSON.stringify({ source, import: true, ops: chunk }),
       });
       const body: any = await r.json();
       if (r.status === 429) {
@@ -553,7 +611,8 @@ async function send(source: string, all: any[], fresh = false) {
         console.error('Refused:', body, body.op !== undefined ? JSON.stringify(chunk[body.op]) : '');
         process.exit(1);
       }
-      console.log(`  ${Math.min(i + 200, todo.length)}/${todo.length}: ${body.changes} changes, seq ${body.seq}`);
+      const kept = body.kept?.length ? `, ${body.kept.length} corrected fields kept` : '';
+      console.log(`  ${Math.min(i + 200, todo.length)}/${todo.length}: ${body.changes} changes, seq ${body.seq}${kept}`);
       break;
     }
   }
@@ -578,6 +637,33 @@ async function portraits() {
   return [...wanted].filter(([, p]) => have.has(p)).map(([id, portrait]) => ({ table: 'npcs', key: { id }, set: { portrait } }));
 }
 
+// Items, skills, quests and recipes that got their game id: moved with their links and history, so a
+// correction stays one.
+const isLive = (m: { table: string; from: Record<string, string> }) =>
+  (live[m.table] ?? []).some((r) => !r.deleted && Object.entries(m.from).every(([k, v]) => r[k] === v));
+const toMove = [
+  ...[...moves].map(([from, to]) => ({ table: 'items', from: { id: from }, to: { id: to } })),
+  ...[...questMoves].map(([from, to]) => ({ table: 'quests', from: { id: from }, to: { id: to } })),
+  ...[...skillMoves].map(([from, to]) => ({ table: 'skills', from: { id: from }, to: { id: to } })),
+  ...[...recipeIds].filter(([, ids]) => ids.length === 1).map(([from, [to]]) => ({ table: 'recipes', from: { id: from }, to: { id: to } })),
+].filter((m) => JSON.stringify(m.from) !== JSON.stringify(m.to) && isLive(m));
+if (toMove.length) {
+  for (const t of new Set(toMove.map((m) => m.table))) console.log(`${t}: ${toMove.filter((m) => m.table === t).length} to move to their new key`);
+  if (preview || dry) for (const m of toMove) console.log(`  ${m.table} ${JSON.stringify(m.from)} → ${JSON.stringify(m.to)}`);
+  else {
+    for (let i = 0; i < toMove.length; i += 50) {
+      const r = await fetch(`${url}/v1/admin/move`, {
+        method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ source: 'alidhan-tools', moves: toMove.slice(i, i + 50) }),
+      });
+      if (!r.ok) {
+        console.error('Move refused:', await r.text());
+        process.exit(1);
+      }
+    }
+    Object.assign(live, ((await (await fetch(`${url}/v1/dump`)).json()) as any).tables);
+  }
+}
 await send('alidhan-tools', ops);
 const portraitOps = preview ? [] : await portraits();
 if (portraitOps?.length) await send('alidhan-tools', portraitOps);
