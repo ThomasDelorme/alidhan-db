@@ -90,7 +90,7 @@ Petites listes gérées par les admins, pour que les trois outils emploient les 
 | `factions` | premier mot du nom (`cartel`, `royalistes`, `exiles`, `brigands`, `ermites`) | nom, description, image |
 | `maps` | id du jeu | nom, description (celle qu'affiche une sortie qui y mène), zone (remplie par la base d'après le dossier de l'image si elle n'est pas donnée et que la zone existe), faction du territoire, largeur, hauteur, image, zone d'XP réduite (oui/non), cases bloquées |
 | `map_variants` | carte + variante (`hiver`, `automne`…) | image, déclencheur : événement, quête, ou inconnu |
-| `mobs` | slug nom + variante | nom, variante, description, niveau, PV, dégâts, danger (déconseillé : le jeu le calcule selon le niveau de celui qui regarde ; alidhan-tools le laisse vide), temps de réapparition, image |
+| `mobs` | slug nom + variante | nom, variante, description, niveau (le jeu ne le donne plus : alidhan-tools ne l'envoie pas), PV (le jeu ne les donne plus : alidhan-tools envoie son estimation, dégâts infligés ÷ part de vie perdue), dégâts, danger (déconseillé : le jeu le calcule selon le niveau de celui qui regarde ; alidhan-tools le laisse vide), temps de réapparition, image |
 | `npcs` | type + id du jeu (`questNpc:53`) | nom, description, carte, x, y, `map_icon`, `portrait`, `person` (slug du nom : le même personnage placé ailleurs, sous un autre id, a le même) |
 | `items` | slug du nom ; un équipement : slug du nom + code (`insigne-du-conscrit-ufbw`) | voir ci-dessous |
 | `skills` | id du jeu (`20`) ; slug du nom (`boule-de-feu-2`) tant qu'il n'est pas vu | id du jeu, nom, rang (I, II…), classe, type, description, coût en PA, coût en mana, recharge, portée, niveau minimum, nombre d'améliorations maximum, image |

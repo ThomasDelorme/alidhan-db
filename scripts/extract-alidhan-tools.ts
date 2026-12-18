@@ -1,5 +1,5 @@
 // Reads a snapshot of the alidhan-tools server database and keeps what the encyclopedia export leaves out:
-// game image paths, exact HP, game ids of skills and quests, measured respawn times, exclusive quests, dialogues,
+// game image paths, HP (exact or estimated), game ids of skills and quests, measured respawn times, exclusive quests, dialogues,
 // map details, teleport costs. No player data.
 // Usage: node scripts/extract-alidhan-tools.ts <alidhan.db> <out.json>
 import { DatabaseSync } from 'node:sqlite';
@@ -12,17 +12,27 @@ const all = (store: string) => db.prepare('SELECT data FROM records WHERE store 
 const path = (url?: string) => /^https?:\/\/data\.alidhan-renaissance\.fr\/img\/(.+)$/.exec(url ?? '')?.[1];
 
 const maps: Record<string, string> = {};
-const mobs: Record<string, { image?: string; hp?: number; level?: number }> = {};
+// HP: the game stopped giving it (last seen 10 Dec 2026), so the recorder's estimate from hits stands in. A value
+// the game gave wins; estimates (one per browser) give their median. No level: the game no longer gives it.
+const mobs: Record<string, { image?: string; hp?: number; hpEstimated?: boolean }> = {};
+const estimates: Record<string, number[]> = {};
 const npcs: Record<string, string> = {};
 for (const m of all('maps')) {
   if (path(m.image)) maps[m.id] = path(m.image)!;
   for (const mo of Object.values<any>(m.monsters ?? {})) {
     const e = (mobs[mo.name] ??= {});
     e.image ??= path(mo.image);
-    if (mo.maxHealth && !mo.maxHealthEstimated) e.hp = Math.max(e.hp ?? 0, mo.maxHealth);
-    if (mo.level) e.level ??= mo.level;
+    if (!mo.maxHealth) continue;
+    if (mo.maxHealthEstimated) (estimates[mo.name] ??= []).push(mo.maxHealth);
+    else e.hp = Math.max(e.hp ?? 0, mo.maxHealth);
   }
   for (const n of m.npcs ?? []) if (path(n.image)) npcs[n.key] ??= path(n.image)!;
+}
+for (const [name, list] of Object.entries(estimates)) {
+  if (mobs[name].hp != null) continue;
+  const sorted = [...new Set(list)].sort((a, b) => a - b);
+  mobs[name].hp = sorted[Math.floor((sorted.length - 1) / 2)];
+  mobs[name].hpEstimated = true;
 }
 for (const n of all('npcs')) if (path(n.image)) npcs[n.key] = path(n.image)!;
 

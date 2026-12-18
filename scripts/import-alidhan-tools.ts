@@ -1,5 +1,5 @@
 // Imports alidhan-tools data through the API: the encyclopedia export (wiki/build.mjs) for the structure and the
-// manual corrections, the extras (scripts/extract-alidhan-tools.ts) for images, exact HP and game ids.
+// manual corrections, the extras (scripts/extract-alidhan-tools.ts) for images, HP and game ids.
 // With ali-wiki's mobs.json, adds their values for mobs we have seen, where they agree with our records.
 // Usage: DB_URL=https://… DB_TOKEN=adb_… node scripts/import-alidhan-tools.ts <data.json> <extras.json> [mobs.json] --seen-at=<ISO> [--dry|--preview]
 // `--seen-at`: when the newest record of the export was seen. Sent as an import: the server keeps what a person corrected.
@@ -260,13 +260,17 @@ for (const i of d.items) {
   for (const s of i.sold ?? []) put('shop_items', { npc: npc(s.npc), item: id }, { price: s.price, variant: variantSold(s.npc, i.name, id) });
 }
 
+// Mobs whose HP is our estimate from hits: a value already in the base within HP_CLOSE of it is kept.
+const estimatedHp = new Set<string>();
+const HP_CLOSE = 0.03;
 for (const m of d.monsters) {
   const id = slug(m.name);
   const e = x.mobs[m.name] ?? {};
   put('mobs', { id }, {
     name: m.name, description: m.desc,
-    image: e.image, hp: e.hp, level: e.level, respawn_seconds: measuredRespawn(m.name),
+    image: e.image, hp: e.hp, respawn_seconds: measuredRespawn(m.name),
   });
+  if (e.hpEstimated) estimatedHp.add(id);
   for (const l of m.locs ?? []) {
     put('spawns', { mob: id, map: map(l.mapId, l.map), x: l.at[0], y: l.at[1], variant: '' }, { group_size: l.qty });
   }
@@ -474,7 +478,8 @@ if (aliwikiFile) {
     const id = slug(ours.name);
     const set: Record<string, unknown> = {};
     if (typeof a.hp === 'number' && a.hp > 0) {
-      if (ours.hp == null) set.hp = a.hp;
+      // Our estimate confirms theirs when close: theirs is likely the game's exact value.
+      if (ours.hp == null || (ours.hpEstimated && Math.abs(ours.hp - a.hp) <= a.hp * HP_CLOSE)) set.hp = a.hp;
       else if (ours.hp !== a.hp) report.push(`${ours.name} : PV ${a.hp} chez ali-wiki, ${ours.hp} relevés : gardé ${ours.hp}`);
     }
     const r = typeof a.r === 'number' ? a.r : typeof a.r === 'string' && /^\d+h$/.test(a.r) ? Number(a.r.slice(0, -1)) * 3600 : null;
@@ -582,6 +587,8 @@ async function send(source: string, all: any[], fresh = false) {
     }
     // Danger depends on the viewer's level, not on the mob: what we gave before is taken back.
     if (o.table === 'mobs' && row.danger != null) set.danger = null;
+    if (o.table === 'mobs' && estimatedHp.has(o.key.id) && typeof row.hp === 'number' && typeof set.hp === 'number'
+      && Math.abs(set.hp - row.hp) <= row.hp * HP_CLOSE) delete set.hp;
     // An NPC named in the admin, not in our export: its `person` comes from that name.
     if (o.table === 'npcs' && row.person == null && typeof row.name === 'string' && row.name !== row.id) set.person = slug(row.name);
     // A cleared `to_check` means a person checked the row: set again only with a newly deduced value.
