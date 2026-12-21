@@ -69,6 +69,28 @@ describe('reading', () => {
     expect(people[0].seq).toBeGreaterThan(people[people.length - 1].seq);
   });
 
+  it('gives the changes after a seq, oldest first, with where to go on', async () => {
+    await write(alice.token, [mob('ent')]);
+    const tools = '&not_source=alidhan-tools';
+    const all = (await call('GET', `/v1/history?recent=1&after=0&limit=1000${tools}`, { token: bob.token })).body;
+    expect(all.more).toBe(false);
+    expect(all.changes.some((c: any) => c.source === 'alidhan-tools')).toBe(false);
+    const start = (await call('GET', `/v1/history?recent=1&after=${all.next}${tools}`, { token: bob.token })).body;
+    expect(start).toEqual({ changes: [], next: all.next, more: false });
+    await write(bob.token, [mob('ent', { name: 'Ent' })], 'aika');
+    await write(bob.token, [mob('loup', { name: 'Loup' })], 'aika');
+    await write(alice.token, [mob('ours')]);
+    const first = (await call('GET', `/v1/history?recent=1&limit=1&after=${start.next}${tools}`, { token: bob.token })).body;
+    expect(first.more).toBe(true);
+    expect(first.changes[0].source).toBe('aika');
+    const rest = (await call('GET', `/v1/history?recent=1&limit=100&after=${first.next}${tools}`, { token: bob.token })).body;
+    expect(rest.more).toBe(false);
+    expect(rest.changes.every((c: any) => c.source === 'aika' && c.seq > first.next)).toBe(true);
+    expect(rest.changes.length).toBeGreaterThan(0);
+    const none = (await call('GET', `/v1/history?recent=1&after=${rest.next}${tools}`, { token: bob.token })).body;
+    expect(none).toEqual({ changes: [], next: rest.next, more: false });
+  });
+
   it('history needs a token', async () => {
     expect((await call('GET', '/v1/history?table=mobs&key=["ent"]')).status).toBe(401);
   });

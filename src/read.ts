@@ -58,6 +58,21 @@ export async function history(env: Env, url: URL): Promise<Response> {
   let stmt: D1PreparedStatement;
   // `not_source` (repeatable) leaves out what those tools sent: what people and partners changed.
   const notSources = url.searchParams.getAll('not_source');
+  if (url.searchParams.get('recent') === '1' && url.searchParams.has('after')) {
+    // Oldest first, reading only rows past `after` through the primary key. `next` is the head at read time:
+    // pass it as `after` next time, even when no change came back.
+    const after = intParam(url, 'after', 0, Number.MAX_SAFE_INTEGER);
+    const ex = [...new Set(notSources)];
+    const [head, page] = await env.DB.batch([
+      env.DB.prepare('SELECT max(seq) AS seq FROM changes'),
+      env.DB.prepare(`SELECT * FROM changes NOT INDEXED WHERE seq > ? AND seq <= (SELECT max(seq) FROM changes)
+        ${ex.length ? `AND source NOT IN (${ex.map(() => '?').join(', ')})` : ''} ORDER BY seq LIMIT ?`).bind(after, ...ex, limit + 1),
+    ]);
+    const changes = (page.results as { seq: number }[]).slice(0, limit);
+    const more = page.results.length > limit;
+    const next = more ? changes[changes.length - 1].seq : Math.max(after, (head.results[0] as { seq: number | null }).seq ?? 0);
+    return json({ changes, next, more });
+  }
   if (url.searchParams.get('recent') === '1') {
     // Every source but those, as ranges between them: read through changes_source_seq, not by scanning the table.
     const ex = [...new Set(notSources)].sort();
