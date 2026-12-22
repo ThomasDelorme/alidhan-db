@@ -201,12 +201,16 @@ Une ligne par lien : ajouter un lien n'écrase jamais celui d'un autre.
 | `recipe_ingredients` | recette + objet | quantité |
 | `recipe_teachers` | recette + PNJ | prix pour l'apprendre |
 | `quest_givers` | quête + PNJ | qui donne la quête |
-| `quest_steps` | quête + n° d'étape | texte de l'étape, PNJ à voir ; choix et option si l'étape n'existe que sur ce chemin |
+| `quest_roles` | quête + n° de rôle | qui parle au joueur (« le garde ») : nom du rôle ; `gives` : il donne la quête |
+| `quest_role_npcs` | rôle + PNJ | les PNJ qui tiennent ce rôle ; `seen` : vu dans cette quête (oui), ne la donne pas (non), à confirmer (vide) ; faction, si ce n'est pas celle de sa carte |
+| `quest_steps` | quête + n° d'étape | texte de l'étape, PNJ à voir, rôle ; choix et option si l'étape n'existe que sur ce chemin ; `position` : place dans la lecture (vide : le numéro) ; `outcome` et `next_step` : la suite, si ce n'est pas l'étape suivante ; `fixed_name` : le nom du PNJ dans le texte ne change pas |
+| `quest_step_texts` | étape + PNJ | le texte exact relevé avec un autre PNJ du rôle |
 | `quest_step_npcs` | étape + PNJ | les autres PNJ d'une étape qui en a plusieurs |
 | `quest_step_needs` | étape + n° de besoin | objet à apporter, monstre à tuer, XP, or, PA, PM ou honneur à payer ; quantité ; classe ou option dont il dépend |
 | `quest_choices` | quête + n° de choix | étape qu'il termine (vide : en acceptant la quête) ; sorte : `path` (change la suite), `quiz` (une bonne réponse, les autres font recommencer), `pick` (récompense au choix) ; question |
-| `quest_options` | choix + n° d'option | libellé ; bonne réponse (quiz) ; étape suivante |
-| `quest_rewards` | quête + n° de récompense | XP, or, PA, PM, honneur, objet, compétence, classe ou accès à une carte ; quantité ; étape qui la donne (vide : en acceptant la quête) ; option, classe ou faction dont elle dépend ; tirage au sort ; `quest_item` : objet donné pour la quête elle-même (une lettre à porter), pas une récompense gardée |
+| `quest_options` | choix + n° d'option | libellé ; bonne réponse (quiz) ; `outcome` : ce qu'elle cause ; étape suivante |
+| `quest_option_needs` | option + n° de besoin | ce que coûte la réponse : comme `quest_step_needs` |
+| `quest_rewards` | quête + n° de récompense | XP, or, PA, PM, honneur, objet, compétence, classe, accès à une carte ou quête débloquée (`quest`) ; quantité ; étape qui la donne (vide : en acceptant la quête) ; option, classe ou faction dont elle dépend ; tirage au sort ; `quest_item` : objet donné pour la quête elle-même (une lettre à porter), pas une récompense gardée |
 | `quest_prereqs` | quête + autre quête | `requires` : quête à finir avant ; `excludes` : prendre l'une ferme l'autre ; raison |
 
 Une quête se lit étape par étape : chaque étape demande des objets ou des ressources, peut poser un choix,
@@ -217,6 +221,15 @@ et donne des récompenses quand elle est terminée.
 - **Chemins** (« option A : ceci, puis cela ; option B : autre chose ») : les étapes propres à un chemin portent
   le choix et l'option qui y mènent ; les récompenses propres à une option aussi. alidhan-tools les déduit : une
   étape vue seulement par des personnages ayant pris la même réponse est de ce chemin (à vérifier).
+- **Effet d'une réponse** (`outcome`) : `next` fait avancer (vers `next_step`, sinon l'étape suivante), `end` termine
+  la quête, `stay` ne change rien : la question sera reposée, et ce n'est pas un parcours. Vide : pas encore vu.
+- **Numéro d'étape** : c'est son identité, il ne change jamais ; les outils et les dialogues s'y réfèrent. L'ordre de
+  lecture est dans `position`.
+- **Plusieurs PNJ pour une même quête** (les gardes de Merulik, un par faction) : un rôle tenu par plusieurs PNJ. Le
+  même nom sous un autre id ne prouve rien : il faut l'ajouter au rôle. `quest_givers`, `quest_steps.npc` et
+  `quest_step_npcs` restent à jour pour qui ne lit pas les rôles.
+- **Nom du PNJ dans le texte** : le texte reste lisible tel quel (« Écouter Nicen parler… »). Avec un autre PNJ du rôle,
+  on lit `quest_step_texts`, sinon on remplace le nom : c'est alors déduit, pas vu.
 - **Récompense selon la classe** : même étape, une ligne par classe, avec `class`.
 - **Demande selon la classe** (« Le Noël d'une nouvelle ère » : 15 pommes de pin pour un Moine, des bougies pour
   un Magicien…) : une ligne de `quest_step_needs` par objet et par classe, avec `class`. Selon une option : `choice`
@@ -270,6 +283,8 @@ La version d'une fiche se déduit de son `seen_at` : « vu après la mise à jou
   attend dans « À vérifier » (`open`) : prendre celle de l'outil ou garder la sienne.
 - Les cases d'une carte corrigée suivent la même règle case par case : une case pas encore vue est ajoutée, seule une
   case bloquée d'un côté et libre de l'autre attend une personne.
+- Une étape de quête relevée avec un autre PNJ du même rôle, au même texte au nom près, n'est pas ajoutée : son texte va
+  dans `quest_step_texts`, le PNJ à confirmer devient vu, et `same_as` renvoie son numéro vers l'étape connue.
 - Annuler une correction rend le champ aux imports ; annuler un import est une correction.
 - Deux lignes qui sont la même chose (un texte que le jeu a reformulé, une carte relevée deux fois) : la page
   « À vérifier » propose les paires assez proches (texte ou nom presque identique, dans le même cadre). « Même chose »

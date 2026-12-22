@@ -2,6 +2,7 @@ import { TABLES, MAX_LONGTEXT, MAX_TEXT, writable, type Field, type Table } from
 import { HttpError } from './http';
 import type { Caller, Env } from './auth';
 import { dialogId, plainText } from './dialog';
+import { sameSteps } from './roles';
 
 export const MAX_OPS = 200;
 
@@ -13,7 +14,7 @@ export interface Op {
   delete?: boolean;
 }
 
-interface Prepared {
+export interface Prepared {
   /** Fields merged with a correction: logged as one, so the corrected cells stay kept. */
   merged?: Set<string>;
   i: number;
@@ -26,7 +27,7 @@ interface Prepared {
   seenAt: Value;
 }
 
-type Row = Record<string, Value>;
+export type Row = Record<string, Value>;
 
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 const LINE_BREAK = /[\r\n]/;
@@ -84,7 +85,7 @@ function normalize(i: number, name: string, f: Field, v: unknown, isKey: boolean
   }
 }
 
-function prepare(op: unknown, i: number, caller: Caller, now: string, internal = false): Prepared {
+export function prepare(op: unknown, i: number, caller: Caller, now: string, internal = false): Prepared {
   if (!op || typeof op !== 'object') fail(i, 'Each op must be an object');
   const { table, key, set, delete: del } = op as Op;
   const t = TABLES[table];
@@ -339,10 +340,10 @@ async function keepCorrections(env: Env, caller: Caller, source: string, ops: Pr
 
 /** A row moved or merged into another (same_as `same`) is written at the key it went to, and so are references to it. */
 /** Ops on a moved row or naming one go to its new key. Returns how to follow a reference of an op the same way. */
-async function redirect(env: Env, ops: Prepared[]): Promise<(p: Prepared, name: string, v: Value) => Value> {
+async function redirect(env: Env, ops: Prepared[], more: [string, string][] = []): Promise<(p: Prepared, name: string, v: Value) => Value> {
   const { results } = await env.DB.prepare("SELECT row_table, row_key, other_key FROM same_as WHERE verdict = 'same' AND deleted = 0").all<Row>();
-  if (!results.length) return (_p, _name, v) => v;
-  const to = new Map(results.map((r) => [`${r.row_table}|${r.row_key}`, r.other_key as string]));
+  if (!results.length && !more.length) return (_p, _name, v) => v;
+  const to = new Map([...results.map((r) => [`${r.row_table}|${r.row_key}`, r.other_key as string] as [string, string]), ...more]);
   // A merge undone in this request no longer redirects.
   for (const p of ops) if (p.name === 'same_as' && p.set.get('deleted') === 1) to.delete(`${p.key[0]}|${p.key[1]}`);
   const follow = (table: string, keyJson: string) => {
@@ -431,7 +432,13 @@ export async function applyOps(env: Env, caller: Caller, source: string, rawOps:
   const named = await resolveDialogs(rawOps);
   let ops = named.ops.map((op, i) => prepare(op, i, caller, now));
   const givenId = new Map(ops.filter((p) => p.name === 'dialogs').map((p) => [p.i, p.key[1]]));
-  const follow = await redirect(env, ops);
+  let follow = await redirect(env, ops);
+  // Undo and the admin page write rows as given.
+  if (opts.import || (source !== 'admin' && !opts.bypassOwnership)) {
+    const found = await sameSteps(env, caller, ops, now);
+    ops = found.ops;
+    if (found.moved.length) follow = await redirect(env, ops, found.moved);
+  }
   if (opts.import) {
     for (const p of ops) if (p.t.content && p.seenAt === null) fail(p.i, 'An import must say when the value was seen', 'seen_at');
   }

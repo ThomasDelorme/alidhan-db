@@ -2,6 +2,7 @@
 // Tout le texte venant de la base passe par des nœuds texte : jamais d'innerHTML.
 
 import { reviewItems, reviewView } from './review.js';
+import { questView } from './quest.js';
 
 const PAGE = 300;
 const THEME_KEY = 'adb_theme';
@@ -16,13 +17,14 @@ const TABLE_LABELS = {
   quest_step_needs: 'Besoins des étapes', quest_rewards: 'Récompenses de quête', quest_choices: 'Choix de quête',
   quest_prereqs: 'Liens entre quêtes', quest_options: 'Options des choix', quest_step_npcs: 'PNJ des étapes',
   factions: 'Factions', item_variants: "Versions d'objets", item_variant_stats: 'Bonus des versions', dialogs: 'Dialogues', dialog_options: 'Réponses aux dialogues',
-  dialog_places: 'Places des dialogues',
+  dialog_places: 'Places des dialogues', quest_roles: 'Rôles des quêtes', quest_role_npcs: 'PNJ des rôles', quest_step_texts: 'Textes d’étape par PNJ',
+  quest_option_needs: 'Coûts des réponses',
 };
 const GROUPS = [
   ['Contenu', ['maps', 'mobs', 'npcs', 'items', 'skills', 'quests', 'recipes', 'factions', 'dialogs', 'zones', 'map_variants', 'item_variants']],
   ['Liens', ['spawns', 'drops', 'warps', 'item_stats', 'item_variant_stats', 'npc_roles', 'shop_items', 'teleports', 'trainers', 'dialog_options', 'dialog_places',
     'recipe_ingredients', 'recipe_teachers', 'quest_givers', 'quest_steps', 'quest_step_npcs', 'quest_step_needs',
-    'quest_rewards', 'quest_choices', 'quest_options', 'quest_prereqs']],
+    'quest_rewards', 'quest_choices', 'quest_options', 'quest_option_needs', 'quest_prereqs', 'quest_roles', 'quest_role_npcs', 'quest_step_texts']],
   ['Référentiel', ['lists', 'events', 'event_editions', 'updates']],
 ];
 const FIELD_LABELS = {
@@ -46,12 +48,14 @@ const FIELD_LABELS = {
   faction: 'Faction', blocked: 'Cases bloquées', free: 'Cases libres', game_id: 'Id du jeu', person: 'Personnage', requires_allegiance: 'Allégeance requise', link_behaviour: 'Liaison', upgrade_cost: 'Coût d’amélioration', max_upgrades: 'Améliorations max.',
   gold_cost: 'Coût en or', need: 'N° de besoin', dialog: 'Dialogue', opens: 'Ouvre la conversation',
   next: 'Mène à', to_check: 'À vérifier', order: 'Ordre', variant_of: 'Rappel de', quest_option: 'Option de la quête',
+  gives: 'Donne la quête', seen: 'Vu dans cette quête', position: 'Place dans la lecture', outcome: 'Effet', fixed_name: 'Nom du PNJ fixe',
   option_id: 'Id de la réponse (jeu)', step_id: 'Id de l’étape (jeu)',
 };
 /** Fixed values as people read them. */
 const ENUM_LABELS = {
   xp: 'XP', gold: 'or', ap: 'PA', mp: 'PM', honor: 'honneur', item: 'objet', mob: 'monstre', skill: 'compétence',
   class: 'classe', map: 'accès à une carte', path: 'chemin', quiz: 'quiz', pick: 'récompense au choix',
+  quest: 'débloque la quête', next: 'fait avancer', stay: 'ne change rien', end: 'termine la quête',
   requires: 'demande', excludes: 'exclut', event: 'événement', season: 'saison',
 };
 const enumLabel = (v) => ENUM_LABELS[v] || v;
@@ -352,7 +356,7 @@ function renderLogin(error) {
 }
 
 // La version de cette page, pour recharger celle mise en ligne depuis.
-const appTag = () => Promise.all([import.meta.url, new URL('review.js', import.meta.url)].map((u) => fetch(u, { method: 'HEAD', cache: 'no-cache' }).then((r) => r.headers.get('etag'))))
+const appTag = () => Promise.all([import.meta.url, ...['review.js', 'quest.js', 'questmodel.js'].map((f) => new URL(f, import.meta.url))].map((u) => fetch(u, { method: 'HEAD', cache: 'no-cache' }).then((r) => r.headers.get('etag'))))
   .then((tags) => tags.join()).catch(() => null);
 const loadedTag = appTag();
 async function newVersion() {
@@ -472,6 +476,7 @@ function route() {
     if (!parts.length) return home();
     if (parts[0] === 't' && T(parts[1])) return tableView(parts[1], params);
     if (parts[0] === 'r' && T(parts[1])) return recordView(parts[1], JSON.parse(parts.slice(2).join('/')), {}, params);
+    if (parts[0] === 'quest') return questView(parts[1] === 'new' && !get('quests', ['new']) ? null : parts[1]);
     if (parts[0] === 'atlas') return atlas();
     if (parts[0] === 'new' && T(parts[1])) return recordView(parts[1], null, JSON.parse(params.get('prefill') || '{}'));
     if (parts[0] === 'journal') return journal(params);
@@ -565,7 +570,7 @@ function tableView(table, params) {
     h('div', { class: 'head' },
       icon(TABLE_ICON[table] || 'link', 20), h('h1', {}, tableLabel(table)), count,
       table === 'maps' && btn('Atlas', { icon: 'compass', href: '#/atlas' }),
-      canWrite && btn('Ajouter', { icon: 'plus', variant: 'primary', href: `#/new/${table}` })),
+      canWrite && btn('Ajouter', { icon: 'plus', variant: 'primary', href: table === 'quests' ? '#/quest/new' : `#/new/${table}` })),
     check && h('div', { class: 'banner' }, `Filtre « ${check.label} ». `, h('a', { href: `#/t/${table}` }, 'Tout afficher')),
     h('div', { class: 'card' },
       h('div', { class: 'toolbar' }, search,
@@ -1561,16 +1566,18 @@ function rewardList(rewards) {
 }
 function questWalkthrough(q) {
   const of = (t) => live(t).filter((r) => r.quest === q.id);
-  const steps = of('quest_steps').sort((a, b) => a.step - b.step);
+  const steps = of('quest_steps').sort((a, b) => (a.position ?? a.step) - (b.position ?? b.step) || a.step - b.step);
+  const shown = (step) => steps.findIndex((s) => s.step === step) + 1 || '?';
   const needs = of('quest_step_needs');
   const extraNpcs = of('quest_step_npcs');
   const choices = of('quest_choices').sort((a, b) => a.choice - b.choice);
   const options = of('quest_options').sort((a, b) => a.option - b.option);
   const rewards = of('quest_rewards').sort((a, b) => a.reward - b.reward);
+  const costs = of('quest_option_needs');
+  const told = of('quest_step_texts');
+  const needText = (table, x) => (['item', 'mob'].includes(x.kind) ? `${x.quantity ?? '?'} × ${display(table, 'target', x.target, x)}` : `${x.quantity ?? '?'} ${enumLabel(x.kind)}`);
   const plain = (r) => r.choice == null;
   const npcLink = (id) => h('a', { href: linkTo('npcs', get('npcs', [id]) || { id }) }, refLabel('npcs', id));
-  const add = (label, table, prefill) => btn(label, { small: true, icon: 'plus', variant: 'ghost', href: `#/new/${table}?prefill=${encodeURIComponent(JSON.stringify(prefill))}` });
-  const nextReward = rewards.reduce((m, r) => Math.max(m, r.reward + 1), 0);
 
   const choiceBlock = (c) => h('div', { class: 'qchoice' },
     h('div', {}, h('span', { class: 'chip' }, enumLabel(c.kind)), ' ', h('a', { href: linkTo('quest_choices', c) }, c.question || 'Choix'), ' ', checkChip('quest_choices', c)),
@@ -1580,10 +1587,11 @@ function questWalkthrough(q) {
       return h('li', {}, c.kind === 'quiz' && (o.correct ? h('span', { class: 'ok', title: 'Bonne réponse' }, icon('check', 12)) : h('span', { class: 'muted' }, '·')),
         h('a', { href: linkTo('quest_options', o) }, o.label),
         own.length > 0 && [' → ', rewardList(own)],
-        path.length > 0 && h('span', { class: 'muted' }, ` → étapes ${path.map((s) => s.step).join(', ')}`),
-        o.next_step != null && h('span', { class: 'muted' }, ` → étape ${o.next_step}`));
-    })),
-    add('Option', 'quest_options', { quest: q.id, choice: c.choice, option: options.filter((o) => o.choice === c.choice).length }));
+        path.length > 0 && h('span', { class: 'muted' }, ` → étapes ${path.map((s) => shown(s.step)).join(', ')}`),
+        costs.filter((x) => x.choice === c.choice && x.option === o.option).map((x) => h('span', { class: 'chip' }, 'coûte ', needText('quest_option_needs', x))),
+        o.next_step != null ? h('span', { class: 'muted' }, ` → étape ${shown(o.next_step)}`)
+          : ['stay', 'end'].includes(o.outcome) && h('span', { class: 'muted' }, ` → ${enumLabel(o.outcome)}`));
+    })));
 
   const qPlaces = live('dialog_places').filter((p) => p.quest === q.id);
   const said = (step) => {
@@ -1598,17 +1606,18 @@ function questWalkthrough(q) {
     const n = needs.filter((x) => x.step === s.step);
     const npcsHere = [s.npc, ...extraNpcs.filter((x) => x.step === s.step).map((x) => x.npc)].filter(Boolean);
     return h('li', { class: 'qstep' },
-      h('div', { class: 'qhead' }, h('span', { class: 'num' }, s.step), h('a', { href: linkTo('quest_steps', s) }, s.text || '(étape sans texte)'),
+      h('div', { class: 'qhead' }, h('span', { class: 'num', title: `Numéro dans la base : ${s.step}` }, shown(s.step)), h('a', { href: linkTo('quest_steps', s) }, s.text || '(étape sans texte)'),
         s.option != null && h('span', { class: 'chip' }, `si « ${options.find((o) => o.choice === s.choice && o.option === s.option)?.label || '?'} »`)),
       npcsHere.length > 0 && h('div', { class: 'muted' }, 'Avec ', npcsHere.map((id, i) => [i ? ', ' : '', npcLink(id)])),
+      told.filter((x) => x.step === s.step).map((x) => h('div', { class: 'muted' }, 'Avec ', npcLink(x.npc), ` : ${x.text}`)),
       n.length > 0 && h('div', {}, 'Demande : ', n.map((x) => h('span', { class: 'chip' },
-        ['item', 'mob'].includes(x.kind) ? [`${x.quantity ?? '?'} × `, display('quest_step_needs', 'target', x.target, x)] : `${x.quantity ?? '?'} ${enumLabel(x.kind)}`,
+        needText('quest_step_needs', x),
         x.class && ` (${x.class})`, x.option != null && ` (si « ${options.find((o) => o.choice === x.choice && o.option === x.option)?.label || '?'} »)`,
         h('a', { class: 'muted', href: linkTo('quest_step_needs', x), title: 'Modifier' }, ' ', icon('edit', 11)), ' ', checkChip('quest_step_needs', x)))),
       said(s.step),
       rewards.filter((r) => plain(r) && r.step === s.step).length > 0 && h('div', {}, 'Terminée, donne : ', rewardList(rewards.filter((r) => plain(r) && r.step === s.step))),
       choices.filter((c) => c.step === s.step).map(choiceBlock),
-      add('Besoin', 'quest_step_needs', { quest: q.id, step: s.step, need: n.reduce((m, x) => Math.max(m, x.need + 1), 0), kind: 'item' }));
+      (s.next_step != null || s.outcome === 'end') && h('div', { class: 'muted' }, s.next_step != null ? `Ensuite : étape ${shown(s.next_step)}` : 'Ensuite : fin de la quête'));
   };
   const startRewards = rewards.filter((r) => plain(r) && r.step == null);
   const startChoices = choices.filter((c) => c.step == null);
@@ -1618,9 +1627,7 @@ function questWalkthrough(q) {
   const qlink = (id) => h('a', { href: linkTo('quests', get('quests', [id]) || { id }) }, refLabel('quests', id));
   return h('div', { class: 'section card' },
     h('div', { class: 'card-head' }, icon('quest', 14), h('h3', {}, 'Déroulé'),
-      add('Étape', 'quest_steps', { quest: q.id, step: steps.length }),
-      add('Choix', 'quest_choices', { quest: q.id, choice: choices.length, kind: 'path' }),
-      add('Récompense', 'quest_rewards', { quest: q.id, reward: nextReward })),
+      btn('Modifier en graphe', { variant: 'primary', icon: 'edit', href: `#/quest/${encodeURIComponent(q.id)}` })),
     h('div', { class: 'body' },
       links.length > 0 && h('div', { class: 'qlinks' }, links.map((p) => h('div', {},
         p.quest === q.id
@@ -1635,7 +1642,7 @@ function questWalkthrough(q) {
 
 export {
   S, T, IMAGE_FIELDS, TABLE_ICON, api, btn, checkHref, columnsOf, confirmBox, display, duplicates, fieldLabel, fill, fmtDate, gameChanges,
-  get, gvKey, gvValue, h, icon, inputFor, itemVersions, keyObj, keyOf, linkTo, live, mapCells, mergeRows, onMap, overview, placesOf,
+  get, gvKey, gvValue, h, icon, inputFor, itemVersions, keyObj, keyOf, linkTo, live, mapCells, mergeRows, modal, onMap, overview, placesOf,
   questWalkthrough, refFields, refLabel, refPicker, renderNav, rewardList, route, rowSet, sync, tableLabel, thumb, title, toast, toCheck,
   usages, valueNode, warpLabel, write,
 };

@@ -74,7 +74,7 @@ const send = (ops) => async () => {
   const r = await write(ops);
   return r.changes ? r.seq - r.changes : null;
 };
-async function undoLast() {
+export async function undoLast() {
   try {
     const r = await api('POST', '/v1/admin/undo', { contributor: S.me.id, since: S.undo.since });
     S.undo = null;

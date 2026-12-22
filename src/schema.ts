@@ -235,11 +235,38 @@ export const TABLES: Record<string, Table> = {
     key: ['quest', 'npc'], write: 'contributor', content: true,
     fields: { quest: ref('quests'), npc: ref('npcs') },
   },
-  // Steps on one path only carry the choice and option that lead to them.
+  // Who speaks in the quest: one role may be held by several NPCs (a guard per faction). `gives`: it offers the quest.
+  quest_roles: {
+    key: ['quest', 'role'], write: 'contributor', content: true,
+    fields: { quest: ref('quests'), role: nat(), name: text(), gives: { type: 'bool' } },
+  },
+  // `seen`: true when seen in this quest, false when known not to hold the role, empty when to confirm.
+  // `faction`: the players it speaks to, when it is not its map's.
+  quest_role_npcs: {
+    key: ['quest', 'role', 'npc'], write: 'contributor', content: true,
+    fields: { quest: ref('quests'), role: nat(), npc: ref('npcs'), seen: { type: 'bool' }, faction: ref('factions') },
+    parents: [{ table: 'quest_roles', cols: { quest: 'quest', role: 'role' } }],
+  },
+  // Steps on one path only carry the choice and option that lead to them. `position`: the reading order (empty: the
+  // step's number). Then comes the following step, `next_step` if given, or the end (`outcome`).
+  // `fixed_name`: the NPC named in the text stays the same whoever holds the role.
   quest_steps: {
     key: ['quest', 'step'], write: 'contributor', content: true,
-    fields: { quest: ref('quests'), step: nat(), text: long(), npc: ref('npcs'), choice: nat(), option: nat() },
-    parents: [{ table: 'quest_options', cols: { quest: 'quest', choice: 'choice', option: 'option' }, unlessEmpty: 'option' }],
+    fields: {
+      quest: ref('quests'), step: nat(), text: long(), npc: ref('npcs'), choice: nat(), option: nat(), role: nat(),
+      position: nat(), outcome: { type: 'text', enum: ['next', 'end'] }, next_step: nat(), fixed_name: { type: 'bool' },
+    },
+    parents: [
+      { table: 'quest_options', cols: { quest: 'quest', choice: 'choice', option: 'option' }, unlessEmpty: 'option' },
+      { table: 'quest_roles', cols: { quest: 'quest', role: 'role' }, unlessEmpty: 'role' },
+      { table: 'quest_steps', cols: { quest: 'quest', next_step: 'step' }, unlessEmpty: 'next_step' },
+    ],
+  },
+  // The step's exact text with another NPC of its role.
+  quest_step_texts: {
+    key: ['quest', 'step', 'npc'], write: 'contributor', content: true,
+    fields: { quest: ref('quests'), step: nat(), npc: ref('npcs'), text: long({ required: true }) },
+    parents: [{ table: 'quest_steps', cols: { quest: 'quest', step: 'step' } }],
   },
   quest_step_npcs: {
     key: ['quest', 'step', 'npc'], write: 'contributor', content: true,
@@ -270,12 +297,29 @@ export const TABLES: Record<string, Table> = {
     },
     parents: [{ table: 'quest_steps', cols: { quest: 'quest', step: 'step' }, unlessEmpty: 'step' }],
   },
+  // `outcome`: what the answer causes. next: the quest goes on, at `next_step` if given; stay: nothing changes, the same
+  // question is asked again; end: the quest ends. Empty: not seen yet (a quiz's wrong answers stay, others go on).
   quest_options: {
     key: ['quest', 'choice', 'option'], write: 'contributor', content: true,
     fields: {
-      quest: ref('quests'), choice: nat(), option: nat(), label: text({ required: true }), correct: { type: 'bool' }, next_step: nat(),
+      quest: ref('quests'), choice: nat(), option: nat(), label: text({ required: true }), correct: { type: 'bool' },
+      outcome: { type: 'text', enum: ['next', 'stay', 'end'] }, next_step: nat(),
     },
-    parents: [{ table: 'quest_choices', cols: { quest: 'quest', choice: 'choice' } }],
+    parents: [
+      { table: 'quest_choices', cols: { quest: 'quest', choice: 'choice' } },
+      { table: 'quest_steps', cols: { quest: 'quest', next_step: 'step' }, unlessEmpty: 'next_step' },
+    ],
+  },
+  // What an answer costs.
+  quest_option_needs: {
+    key: ['quest', 'choice', 'option', 'need'], write: 'contributor', content: true,
+    fields: {
+      quest: ref('quests'), choice: nat(), option: nat(), need: nat(), class: list('classes'),
+      kind: { type: 'text', enum: ['item', 'mob', ...RESOURCES], required: true },
+      target: { type: 'text', refBy: { field: 'kind', tables: { item: 'items', mob: 'mobs' } } },
+      quantity: nat(),
+    },
+    parents: [{ table: 'quest_options', cols: { quest: 'quest', choice: 'choice', option: 'option' } }],
   },
   // A reward comes when its step is completed (empty: when accepting the quest), may depend on an option, a class
   // or a faction, and rewards sharing a pool are alternatives drawn at random. An item with versions gives the one
@@ -285,8 +329,8 @@ export const TABLES: Record<string, Table> = {
     fields: {
       quest: ref('quests'), reward: nat(), step: nat(), choice: nat(), option: nat(), class: list('classes'),
       faction: ref('factions'), pool: nat(), variant: text(),
-      kind: { type: 'text', enum: [...RESOURCES, 'item', 'skill', 'class', 'map'], required: true },
-      target: { type: 'text', refBy: { field: 'kind', tables: { item: 'items', skill: 'skills', class: 'list:classes', map: 'maps' } } },
+      kind: { type: 'text', enum: [...RESOURCES, 'item', 'skill', 'class', 'map', 'quest'], required: true },
+      target: { type: 'text', refBy: { field: 'kind', tables: { item: 'items', skill: 'skills', class: 'list:classes', map: 'maps', quest: 'quests' } } },
       quantity: int(),
       // An item given for the quest itself (a letter to carry), not kept as a reward.
       quest_item: { type: 'bool' },
