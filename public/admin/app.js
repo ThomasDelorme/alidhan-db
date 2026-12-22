@@ -1193,7 +1193,7 @@ const DUPLICATE_RULES = {
   quests: { text: (r) => r.name, min: 0.8 },
   quest_steps: { text: (r) => r.text, group: (r) => r.quest, min: 0.85 },
   dialogs: { text: (r) => r.text, group: (r) => r.npc, min: 0.75, skip: (a, b) => a.variant_of === b.dialog || b.variant_of === a.dialog },
-  recipes: { text: (r) => `${r.item} ${r.job ?? ''}`, min: 0.99 },
+  recipes: { text: (r) => r.item, group: (r) => `${r.item}|${r.job ?? ''}`, min: 0.99 },
 };
 function duplicates() {
   if (S.dups && S.dupsAt === S.seq) return S.dups;
