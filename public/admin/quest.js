@@ -1,7 +1,7 @@
 // Éditeur de quête : le graphe à gauche, tout ce qu'on sait du bloc choisi à droite. La logique est dans questmodel.js.
 import * as M from './questmodel.js';
 import {
-  S, T, api, btn, confirmBox, display, fill, get, h, icon, linkTo, live, modal, refLabel, refPicker, renderNav, route, sync, thumb, toast, write, $view,
+  S, T, api, btn, confirmBox, display, fill, fmtDate, fold, get, h, icon, linkTo, live, modal, placesOf, refLabel, refPicker, renderNav, route, sync, thumb, toast, write, $view,
 } from './app.js';
 import { undoLast } from './review.js';
 
@@ -454,19 +454,97 @@ function dialogs(x) {
   const who = speaker(x.role);
   const role = M.roleOf(E.Q, x.role);
   const others = new Set(M.holders(role).map((y) => y.npc).filter((i) => i !== who));
-  const list = x.says.filter((s) => !others.has(s.npc));
   const names = M.holders(role).map((y) => npcName(y.npc));
   const bare = (s) => M.withoutNames(s.text, names).replace(/\s/g, '');
+  const list = x.says.filter((s) => !others.has(s.npc) || !x.says.some((y) => !others.has(y.npc) && bare(y) === bare(s)));
   const box = (s) => {
     const same = [...others].filter((i) => x.says.some((y) => y.npc === i && bare(y) === bare(s)));
     const reminders = live('dialogs').filter((d) => d.npc === s.npc && s.dialog && d.variant_of === s.dialog);
-    return h('div', { class: 'qg-say' }, h('div', { class: 'qhead' }, h('span', { class: 'chip npc' }, npcName(s.npc)), same.length > 0 && h('span', { class: 'muted' }, `identique avec ${same.map(npcName).join(', ')}, au nom près`),
+    return h('div', { class: 'qg-say' }, h('div', { class: 'qhead' }, h('span', { class: 'chip npc' }, npcName(s.npc)), same.length > 0 && h('span', { class: 'muted' }, `identique avec ${same.map((i) => (npcName(i) === npcName(s.npc) ? `${npcName(i)} (${place(i).filter(Boolean).join('')})` : npcName(i))).join(', ')}, au nom près`),
       h('button', { type: 'button', class: 'linkbtn', title: 'Retirer ce dialogue de l’étape', onclick: () => edit(() => { x.says.splice(x.says.indexOf(s), 1); }) }, '✕')),
     h('textarea', { value: s.text, 'aria-label': `Dialogue de ${npcName(s.npc)}`, ...typing((v) => { s.text = v; }) }),
+    announced(x, s),
     reminders.map((d) => h('div', { class: 'muted' }, 'Ensuite, tant que ce n’est pas fait : ', d.text)));
   };
   return group('Dialogues', list.map(box), !list.length && h('p', { class: 'muted' }, 'Pas encore vus.'),
-    who && btn(`Dialogue de ${npcName(who)}`, { small: true, icon: 'plus', onclick: () => edit(() => { x.says.push({ id: M.uid(), npc: who, dialog: null, text: '' }); }) }));
+    h('div', { class: 'qg-chips' }, btn('Lier un dialogue', { small: true, icon: 'link', onclick: () => dialogPicker(x) }),
+      who && btn('En écrire un nouveau', { small: true, variant: 'ghost', icon: 'plus', title: `Un dialogue de ${npcName(who)} absent de la base`, onclick: () => edit(() => { x.says.push({ id: M.uid(), npc: who, dialog: null, text: '' }); }) })));
+}
+/** Ce que le dialogue dit donner et que l'étape ne donne pas encore : à ajouter d'un clic. */
+function announced(x, s) {
+  const gains = M.missingGains(db, x, s.text);
+  const add = (list) => edit(() => {
+    for (const g of list) x.gains.push({ id: M.uid(), n: null, old: false, class: null, faction: null, pool: null, variant: null, quest_item: g.kind === 'item' && get('items', [g.target])?.category === 'questObject' ? 1 : null, ...g });
+  });
+  return gains.length > 0 && h('div', { class: 'qg-chips qg-announced' }, h('span', { class: 'muted' }, 'Le texte annonce :'),
+    gains.map((g) => h('button', { type: 'button', class: 'qg-item new', title: 'Ajouter aux récompenses', onclick: () => add([g]) }, '+ ', itemText(g))),
+    gains.length > 1 && btn(`Tout ajouter (${gains.length})`, { small: true, onclick: () => add(gains) }));
+}
+/** Choisir, sans quitter la quête, les dialogues dits à ce bloc. */
+function dialogPicker(x) {
+  const nums = M.numbers(E.Q);
+  const label = (y) => (y.t === 'start' ? 'Début de la quête' : `Étape ${nums[y.id]}`);
+  const here = new Set([...M.holders(M.roleOf(E.Q, x.role)).map((y) => y.npc), ...x.also, ...x.says.map((s) => s.npc)]);
+  const quest = new Set([...here, ...E.Q.roles.flatMap((r) => M.holders(r).map((y) => y.npc)), ...E.Q.nodes.flatMap((y) => [...y.also, ...y.says.map((s) => s.npc)])]);
+  const id = (d) => `${d.npc}|${d.dialog}`;
+  const all = live('dialogs').filter((d) => d.variant_of == null && !x.says.some((s) => s.npc === d.npc && s.dialog === d.dialog));
+  const inQuest = new Map(E.Q.nodes.flatMap((y) => y.says.filter((s) => s.dialog).map((s) => [id(s), y])));
+  const elsewhere = (d) => placesOf(d).filter((p) => p.quest !== E.Q.id);
+  const linked = (d) => inQuest.has(id(d)) || elsewhere(d).length > 0;
+  const text = new Map(all.map((d) => [d, fold(`${d.text} ${npcName(d.npc)}`)]));
+  const scopes = [['here', x.t === 'start' ? 'PNJ du début' : 'PNJ de l’étape', (d) => here.has(d.npc)], ['quest', 'PNJ de la quête', (d) => quest.has(d.npc)], ['all', 'Tous les PNJ', () => true]];
+  const chosen = new Map();
+  let scope = scopes.find(([, , f]) => all.some((d) => f(d) && !linked(d)))?.[0] ?? 'all';
+  let q = '';
+  let free = true;
+  let limit = 40;
+  const list = h('div', { class: 'qg-picks' });
+  const chipsBox = h('div', { class: 'qg-chips' });
+  const foot = h('div', { class: 'actions' });
+  let close;
+  const row = (d) => {
+    const answers = live('dialog_options').filter((o) => o.npc === d.npc && o.dialog === d.dialog);
+    const before = live('dialog_options').filter((o) => o.npc === d.npc && o.next === d.dialog);
+    const at = inQuest.get(id(d));
+    return h('label', { class: `qg-pick${chosen.has(id(d)) ? ' on' : ''}` },
+      h('input', { type: 'checkbox', checked: chosen.has(id(d)), onchange: (e) => {
+        if (e.target.checked) chosen.set(id(d), d); else chosen.delete(id(d));
+        e.target.closest('.qg-pick').classList.toggle('on', e.target.checked);
+        footer();
+      } }),
+      h('div', {}, h('div', { class: 'qhead' }, face(d.npc), h('b', {}, npcName(d.npc)), h('span', { class: 'muted' }, place(d.npc), ' · ', h('span', { class: 'mono' }, d.npc)),
+        d.opens && h('span', { class: 'chip' }, 'Début de conversation'),
+        at && h('span', { class: 'chip warn' }, `Déjà ici : ${label(at)}, sera déplacé`),
+        elsewhere(d).map((p) => h('span', { class: 'chip' }, `Lié à ${refLabel('quests', p.quest)}`))),
+      before.map((o) => h('div', { class: 'muted' }, `Après la réponse « ${o.label} »`)),
+      h('p', { class: 'dtext' }, d.text),
+      answers.map((o) => h('div', { class: 'dopt' }, '» ', o.label)),
+      h('div', { class: 'muted' }, [d.seen_at && `vu le ${fmtDate(d.seen_at)}`, d.source].filter(Boolean).join(' · '))));
+  };
+  const footer = () => fill(foot, btn('Annuler', { onclick: close }),
+    btn(chosen.size ? `Lier ${PLURAL(chosen.size, 'dialogue')} : ${label(x)}` : 'Choisis un dialogue', { variant: 'primary', disabled: !chosen.size, onclick: () => {
+      close();
+      edit((Q) => M.linkDialogs(Q, x, [...chosen.values()]));
+    } }));
+  const draw = () => {
+    const words = fold(q).split(/\s+/).filter(Boolean);
+    const match = all.filter((d) => words.every((w) => text.get(d).includes(w)));
+    const shown = (f) => match.filter((d) => f(d) && (!free || !linked(d) || chosen.has(id(d))));
+    const rank = (d) => (here.has(d.npc) ? 0 : quest.has(d.npc) ? 1 : 2);
+    const rows = shown(scopes.find(([k]) => k === scope)[2])
+      .sort((a, b) => rank(a) - rank(b) || npcName(a.npc).localeCompare(npcName(b.npc), 'fr') || a.npc.localeCompare(b.npc) || (b.opens ?? 0) - (a.opens ?? 0) || a.text.localeCompare(b.text, 'fr'));
+    fill(chipsBox, scopes.map(([k, name, f]) => btn(`${name} (${shown(f).length})`, { small: true, variant: k === scope ? 'primary' : 'default', onclick: () => { scope = k; limit = 40; draw(); } })),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: free, onchange: (e) => { free = e.target.checked; draw(); } }), 'Seulement ceux liés à aucune quête'));
+    fill(list, rows.slice(0, limit).map(row),
+      rows.length > limit && btn(`Afficher plus (${rows.length - limit})`, { small: true, onclick: () => { limit += 40; draw(); } }),
+      !rows.length && h('p', { class: 'muted' }, 'Aucun dialogue ici. Essaie « Tous les PNJ », d’autres mots, ou décoche « Seulement ceux liés à aucune quête ».'));
+    footer();
+  };
+  const search = h('input', { type: 'search', placeholder: 'Quelques mots du dialogue ou le nom du PNJ', 'aria-label': 'Chercher un dialogue', oninput: (e) => { q = e.target.value; limit = 40; draw(); } });
+  close = modal(h('div', { class: 'qg-picker', onkeydown: (e) => { if (e.key === 'Escape') close(); } },
+    h('h2', {}, `Lier un dialogue : ${label(x)}`), x.t === 'step' && h('div', { class: 'muted' }, textOf(x)), search, chipsBox, list, foot));
+  draw();
+  search.focus();
 }
 function stepPanel(x) {
   const ctx = context();

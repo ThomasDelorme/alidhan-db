@@ -373,6 +373,15 @@ blockquote { margin: 2px 0; padding: 2px 10px; border-left: 3px solid var(--line
 .qg-reply-btn { display: block; width: 100%; margin-top: 6px; padding: 7px 10px; text-align: left; cursor: pointer; border-radius: 8px; background: var(--sel); border: 1px solid var(--line); }
 .qg-reply-btn:hover { border-color: var(--hi); }
 .qg-reply { margin: 6px 0; }
+.modal:has(.qg-picker) { width: min(860px, 94vw); }
+.qg-picker { display: grid; gap: 10px; }
+.qg-picks { display: grid; gap: 8px; align-content: start; height: min(56vh, 620px); overflow: auto; }
+.qg-pick { display: flex; gap: 10px; padding: 9px 12px; cursor: pointer; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.qg-pick > div { flex: 1; min-width: 0; }
+.qg-pick:hover, .qg-pick.on { border-color: var(--hi); }
+.qg-pick .dtext { margin: 6px 0; white-space: pre-line; }
+.qg-pick .qhead { flex-wrap: wrap; align-items: center; }
+.qg-announced { margin-top: 6px; }
 @media (max-width: 1000px) {
   .qg-app { grid-template-columns: minmax(0, 1fr); }
   .qg-view { height: 60vh; min-height: 360px; }

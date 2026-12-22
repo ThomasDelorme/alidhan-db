@@ -196,6 +196,56 @@ export function sameDialogs(db, Q, role, npc) {
   });
 }
 
+// ── Lier un dialogue ──
+/** Lie des dialogues existants à un bloc. Un dialogue n'a qu'une place par quête : il quitte l'autre bloc. */
+export function linkDialogs(Q, x, list) {
+  for (const { npc, dialog, text } of list) {
+    if (x.says.some((s) => s.npc === npc && s.dialog === dialog)) continue;
+    let say = { id: uid(), npc, dialog, text };
+    for (const y of Q.nodes) {
+      const i = y.says.findIndex((s) => s.npc === npc && s.dialog === dialog);
+      if (i >= 0) [say] = y.says.splice(i, 1);
+    }
+    x.says.push(say);
+  }
+}
+const plainName = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/’/g, "'").replace(/\s+/g, ' ').trim();
+const singular = (s) => s.replace(/s\b/g, '');
+const UNITS = [[/^points? d'experience$/, 'xp'], [/^pieces? d'or$/, 'gold'], [/^points? d'honneur$/, 'honor'], [/^pm$/, 'mp'], [/^pa$/, 'ap']];
+/** Les gains que le texte d'un dialogue annonce (« Vous recevez Lettre pour Glator x1. ») ; un nom inconnu est ignoré. */
+export function gainsIn(db, text) {
+  const out = [];
+  for (const [, said] of text.matchAll(/Vous (?:recevez|gagnez|obtenez) ([^.!\n]+)/gi)) {
+    for (const part of said.split(/ et (?=\d)/)) {
+      const after = part.match(/^(.*) x(\d+)$/);
+      const before = part.match(/^(\d[\d\s]*)\s(.*)$/);
+      const quantity = after ? Number(after[2]) : before ? Number(before[1].replace(/\s/g, '')) : null;
+      const name = plainName(after ? after[1] : before ? before[2] : part);
+      const gain = (kind, target = null) => out.push({ kind, target, quantity });
+      const unit = UNITS.find(([re]) => re.test(name));
+      if (unit) {
+        if (quantity !== null) gain(unit[1]);
+        continue;
+      }
+      const skill = name.startsWith('la competence ') && live(db, 'skills').filter((s) => plainName(s.name) === name.slice(14));
+      if (skill) {
+        if (skill.length === 1) gain('skill', skill[0].id);
+        continue;
+      }
+      const items = live(db, 'items');
+      const exact = items.filter((i) => plainName(i.name) === name);
+      const near = exact.length ? exact : items.filter((i) => singular(plainName(i.name)) === singular(name));
+      if (near.length === 1) gain('item', near[0].id);
+    }
+  }
+  return out;
+}
+/** Ceux que le bloc et ses réponses ne donnent pas encore. */
+export function missingGains(db, x, text) {
+  const has = [x, ...x.outs].flatMap((o) => o.gains);
+  return gainsIn(db, text).filter((g) => !has.some((y) => y.kind === g.kind && y.target === g.target && (y.quantity ?? 1) === (g.quantity ?? 1)));
+}
+
 // ── Le graphe ──
 /** Les blocs dans l'ordre de lecture ; ceux qu'aucun chemin n'atteint à la fin. */
 export function reading(Q) {

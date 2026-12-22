@@ -213,4 +213,25 @@ describe('the quest graph', () => {
     expect(M.textWith(s.db, s.Q, s.Q.nodes[1], 'questNpc:3')).toEqual({ text: 'Voir Nicen.', seen: true });
     expect(await row('quest_steps', 'quest = ?', 'g')).toMatchObject({ text: 'Voir Nicen.' });
   });
+
+  it('links existing dialogues to a step, and moves one already placed in the quest', async () => {
+    const text = 'Tiens.\n\nVous recevez 2 500 points d’expérience.\nVous recevez Pierre précieuse x1. Vous recevez une médaille.';
+    await ok([npc('questNpc:1', 'Lynus'), npc('questNpc:9', 'Alice'), { table: 'items', key: { id: 'pierre' }, set: { name: 'Pierre précieuse' } }, { table: 'quests', key: { id: 'd' }, set: { name: 'Collection' } },
+      { table: 'quest_givers', key: { quest: 'd', npc: 'questNpc:1' } }, step('d', 0, { text: 'A' }), step('d', 1, { text: 'B' }),
+      { table: 'dialogs', key: { npc: 'questNpc:1', dialog: { text } } }, { table: 'dialogs', key: { npc: 'questNpc:9', dialog: { text: 'Bonjour.' } } },
+      { table: 'dialog_places', key: { npc: 'questNpc:9', dialog: { text: 'Bonjour.' }, quest: 'd' }, set: { step: 0 } }]);
+    let s: any = await open('d');
+    const b = s.Q.nodes[2];
+    M.linkDialogs(s.Q, b, s.db.rows('dialogs'));
+    expect(s.Q.nodes[1].says).toEqual([]);
+    const gains = M.missingGains(s.db, b, text);
+    expect(gains).toEqual([{ kind: 'xp', target: null, quantity: 2500 }, { kind: 'item', target: 'pierre', quantity: 1 }]);
+    for (const g of gains) item(b, 'gains', g);
+    expect(M.missingGains(s.db, b, text)).toEqual([]);
+    s = await save(s.db, s.base, s.Q);
+    expect(s.db.rows('dialog_places').filter((p: any) => !p.deleted).map((p: any) => [p.npc, p.step]).sort()).toEqual([['questNpc:1', 1], ['questNpc:9', 1]]);
+    M.linkDialogs(s.Q, M.start(s.Q), s.db.rows('dialogs').filter((d: any) => d.npc === 'questNpc:9'));
+    s = await save(s.db, s.base, s.Q);
+    expect(await row('dialog_places', 'npc = ?', 'questNpc:9')).toMatchObject({ step: null, deleted: 0 });
+  });
 });

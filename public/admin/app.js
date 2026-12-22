@@ -1641,7 +1641,7 @@ function questWalkthrough(q) {
 }
 
 export {
-  S, T, IMAGE_FIELDS, TABLE_ICON, api, btn, checkHref, columnsOf, confirmBox, display, duplicates, fieldLabel, fill, fmtDate, gameChanges,
+  S, T, IMAGE_FIELDS, TABLE_ICON, api, btn, checkHref, columnsOf, confirmBox, display, duplicates, fieldLabel, fill, fmtDate, fold, gameChanges,
   get, gvKey, gvValue, h, icon, inputFor, itemVersions, keyObj, keyOf, linkTo, live, mapCells, mergeRows, modal, onMap, overview, placesOf,
   questWalkthrough, refFields, refLabel, refPicker, renderNav, rewardList, route, rowSet, sync, tableLabel, thumb, title, toast, toCheck,
   usages, valueNode, warpLabel, write,
