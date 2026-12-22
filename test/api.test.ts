@@ -400,6 +400,60 @@ describe('imports and corrections', () => {
     expect((await row('mobs', 'id = ?', 'ent'))!.hp).toBe(150);
   });
 
+  describe('cells of a corrected map', () => {
+    const b64 = (...cells: number[]) => {
+      const bytes = new Uint8Array(2);
+      for (const c of cells) bytes[c >> 3] |= 1 << (c & 7);
+      return btoa(String.fromCharCode(...bytes));
+    };
+    const cells = (blocked: number[], free: number[], min: number) =>
+      ({ table: 'maps', key: { id: '43' }, set: { blocked: b64(...blocked), free: b64(...free), seen_at: later(min) } });
+    const start = async () => {
+      await imp(alice.token, [{ table: 'maps', key: { id: '43' }, set: { name: 'Clairière', width: 4, height: 4, blocked: b64(1), free: b64(2, 3), seen_at: later(0) } }]);
+      await write(root, [{ table: 'maps', key: { id: '43' }, set: { blocked: b64(1, 3), free: b64(2) } }], 'admin');
+    };
+    const now = () => row('maps', 'id = ?', '43');
+    const open = async () => (await env.DB.prepare("SELECT field FROM game_values WHERE row_table = 'maps' AND open = 1").all()).results.length;
+
+    it('adds the cells not seen yet, without review, and still keeps the corrected ones after', async () => {
+      await start();
+      expect((await imp(bob.token, [cells([1, 3, 9], [2, 10], 1)], 'aika')).body.kept).toEqual([]);
+      expect(await now()).toMatchObject({ blocked: b64(1, 3, 9), free: b64(2, 10) });
+      expect(await open()).toBe(0);
+      // Cell 3, corrected to blocked: the first tool repeats that it is free.
+      await imp(alice.token, [cells([1], [2, 3, 11], 2)]);
+      expect(await now()).toMatchObject({ blocked: b64(1, 3, 9), free: b64(2, 10, 11) });
+      expect(await open()).toBe(0);
+    });
+
+    it('holds a contradiction for review once, whatever else the tool adds', async () => {
+      await start();
+      const r = await imp(bob.token, [cells([], [1, 9], 1)], 'aika');
+      expect(r.body.kept.map((k: any) => k.field)).toEqual(['blocked', 'free']);
+      expect(await now()).toMatchObject({ blocked: b64(1, 3), free: b64(2, 9) });
+      expect(await open()).toBe(2);
+      await write(root, ['blocked', 'free'].map((field) => ({ table: 'game_values', key: { row_table: 'maps', row_key: '["43"]', field, source: 'aika' }, set: { open: false } })), 'admin');
+      await imp(bob.token, [cells([], [1, 9, 12], 2)], 'aika');
+      expect(await now()).toMatchObject({ blocked: b64(1, 3), free: b64(2, 9, 12) });
+      expect(await open()).toBe(0);
+    });
+
+    it('takes a cell the tool saw change after the correction', async () => {
+      await start();
+      await imp(alice.token, [cells([1, 2], [3], 1)]);
+      expect(await now()).toMatchObject({ blocked: b64(1, 2, 3) });
+      expect(await open()).toBe(0);
+    });
+
+    it('closes a waiting review that no longer contradicts the map', async () => {
+      await start();
+      await imp(bob.token, [cells([], [1], 1)], 'aika');
+      expect(await open()).toBe(2);
+      await imp(bob.token, [cells([1], [2], 2)], 'aika');
+      expect(await open()).toBe(0);
+    });
+  });
+
   it('does not recreate a row a person deleted', async () => {
     await imp(alice.token, [mob('ent', { seen_at: later(0) })]);
     await call('POST', '/v1/changes', { token: root, body: { ops: [{ table: 'mobs', key: { id: 'ent' }, delete: true }] } });
@@ -429,6 +483,22 @@ describe('imports and corrections', () => {
     await call('POST', '/v1/admin/undo', { token: root, body: { seq } });
     await imp(alice.token, [hp(999, later(2))]);
     expect((await row('mobs', 'id = ?', 'ent'))!.hp).toBe(120);
+  });
+});
+
+describe('undoing a merge', () => {
+  it('restores the merged row and what pointed to it', async () => {
+    await write(alice.token, [map('43'), map('98'), { table: 'npcs', key: { id: 'guard:7' }, set: { name: 'Garde', map: '98' } }]);
+    const { seq } = (await write(root, [
+      { table: 'npcs', key: { id: 'guard:7' }, set: { map: '43' } },
+      { table: 'maps', key: { id: '98' }, delete: true },
+      { table: 'same_as', key: { row_table: 'maps', row_key: '["98"]', other_key: '["43"]' }, set: { verdict: 'same' } },
+    ], 'admin')).body;
+    const me = (await call('GET', '/v1/me', { token: root })).body;
+    const r = await call('POST', '/v1/admin/undo', { token: root, body: { contributor: me.id, since: seq - 4 } });
+    expect(r.body).toMatchObject({ reverted: 3, skipped: [] });
+    expect(await row('maps', 'id = ?', '98')).toMatchObject({ deleted: 0 });
+    expect(await row('npcs', 'id = ?', 'guard:7')).toMatchObject({ map: '98' });
   });
 });
 

@@ -14,6 +14,8 @@ export interface Op {
 }
 
 interface Prepared {
+  /** Fields merged with a correction: logged as one, so the corrected cells stay kept. */
+  merged?: Set<string>;
   i: number;
   name: string;
   t: Table;
@@ -199,6 +201,40 @@ async function report(v: unknown): Promise<string> {
   return '#' + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+const CELLS = ['blocked', 'free'] as const;
+type Cell = 'blocked' | 'free' | undefined;
+
+/** A map's cells from its two bitmaps. */
+function cellsOf(blocked: unknown, free: unknown): Cell[] {
+  const [b, f] = [blocked, free].map((v) => (typeof v === 'string' ? Uint8Array.from(atob(v), (c) => c.charCodeAt(0)) : new Uint8Array(0)));
+  const has = (a: Uint8Array, i: number) => ((a[i >> 3] ?? 0) >> (i & 7)) & 1;
+  return Array.from({ length: Math.max(b.length, f.length) * 8 }, (_, i) => (has(b, i) ? 'blocked' : has(f, i) ? 'free' : undefined));
+}
+function bitmap(cells: Cell[], state: Cell): string | null {
+  const bytes = new Uint8Array(Math.ceil(cells.length / 8));
+  cells.forEach((c, i) => { if (c === state) bytes[i >> 3] |= 1 << (i & 7); });
+  return bytes.some((v) => v) ? btoa(String.fromCharCode(...bytes)) : null;
+}
+
+/**
+ * Cells of a corrected map: those not seen yet are added. One that contradicts the map follows the same rule as a
+ * corrected field: taken when the tool saw it change after the correction, else kept as it is and, if new, to review.
+ */
+function mergeCells(row: Row, seen: Cell[], before: Cell[], newer: boolean) {
+  const cells = cellsOf(row.blocked, row.free);
+  let kept = false;
+  let news = false;
+  for (let i = 0; i < Math.max(cells.length, seen.length); i++) {
+    if (!seen[i] || seen[i] === cells[i]) continue;
+    if (!cells[i] || (newer && before[i] && before[i] !== seen[i])) cells[i] = seen[i];
+    else {
+      kept = true;
+      if (before[i] !== seen[i]) news = true;
+    }
+  }
+  return { blocked: bitmap(cells, 'blocked'), free: bitmap(cells, 'free'), kept, news };
+}
+
 /**
  * A field a person changed last is a correction. An import replaces it only when the tool's report differs from its
  * previous one and was seen after the correction: a tool repeating an old value never undoes it. Otherwise the field
@@ -233,15 +269,54 @@ async function keepCorrections(env: Env, caller: Caller, source: string, ops: Pr
       kept.push({ op: p.i, field: 'deleted' });
       continue;
     }
+    // The tool's previous report: noted since the correction, or else the value it imported before it.
+    const reported = async (f: string) => {
+      const g = reportOf.get(`${p.rowId}|${f}`);
+      const c = lastOf.get(`${p.rowId}|${f}`);
+      const prev = c?.import === 1 ? [c.source, c.new, c.seq] as [string, Value, number]
+        : c?.prev ? (JSON.parse(c.prev as string) as [string, Value, number]) : null;
+      return g && (!prev || prev[0] !== source || (g.seq as number) > prev[2]) ? (g.value as string)
+        : prev && prev[0] === source ? await report(prev[1]) : null;
+    };
+    const note = (f: string, value: string, previous: string | null, open: boolean) => {
+      const g = reportOf.get(`${p.rowId}|${f}`);
+      if (g && g.value === value && g.previous === previous && (g.open === 1) === open) return;
+      noted.push(prepare({
+        table: 'game_values', key: { row_table: p.name, row_key: p.keyJson, field: f, source },
+        set: { value, previous, open, seen_at: p.seenAt },
+      }, p.i, caller, now, true));
+    };
+    const cellFields = p.name === 'maps' ? CELLS.filter((f) => p.set.has(f)) : [];
+    const cellFixes = cellFields.length ? CELLS.map(correction).filter((c) => c !== null) : [];
+    if (cellFixes.length) {
+      const [bb, bf] = await Promise.all(CELLS.map(async (f) => {
+        const v = await reported(f);
+        return v && !v.startsWith('#') ? JSON.parse(v) : null;
+      }));
+      const newer = p.seenAt !== null && cellFixes.every((c) => (p.seenAt as string) > (c.at as string));
+      const m = mergeCells(row, cellsOf(p.set.get('blocked'), p.set.get('free')), cellsOf(bb, bf), newer);
+      const wasOpen = CELLS.some((f) => reportOf.get(`${p.rowId}|${f}`)?.open === 1);
+      for (const f of CELLS) {
+        const g = reportOf.get(`${p.rowId}|${f}`);
+        if (p.set.has(f)) {
+          const value = await report(p.set.get(f));
+          const changed = g && g.value !== value;
+          note(f, value, changed ? (g.value as string) : ((g?.previous as string | undefined) ?? null), m.kept && (m.news || wasOpen));
+        } else if (!m.kept && g?.open === 1) note(f, g.value as string, g.previous as string | null, false);
+        p.set.delete(f);
+        if (m[f] !== (row[f] ?? null)) {
+          p.set.set(f, m[f]);
+          (p.merged ??= new Set()).add(f);
+        }
+      }
+      if (m.kept) for (const f of cellFields) kept.push({ op: p.i, field: f });
+    }
     for (const [f, v] of [...p.set]) {
       const c = correction(f);
-      if (!c) continue;
+      if (!c || p.merged?.has(f)) continue;
       const value = await report(v);
-      // The tool's previous report: noted since the correction, or else the value it imported before it.
       const g = reportOf.get(`${p.rowId}|${f}`);
-      const prev = c.prev ? (JSON.parse(c.prev as string) as [string, Value, number]) : null;
-      let before = g && (!prev || prev[0] !== source || (g.seq as number) > prev[2]) ? (g.value as string)
-        : prev && prev[0] === source ? await report(prev[1]) : null;
+      let before = await reported(f);
       // A report naming a row since moved names its new key.
       if (before !== null && !before.startsWith('#')) before = await report(follow(p, f, JSON.parse(before)));
       const changed = before !== null && before !== value;
@@ -254,11 +329,7 @@ async function keepCorrections(env: Env, caller: Caller, source: string, ops: Pr
         open = before === null ? true : changed || (before === value && g?.open === 1);
       }
       const previous = changed ? before : ((g?.previous as string | undefined) ?? null);
-      if (g && g.value === value && g.previous === previous && (g.open === 1) === open) continue;
-      noted.push(prepare({
-        table: 'game_values', key: { row_table: p.name, row_key: p.keyJson, field: f, source },
-        set: { value, previous, open, seen_at: p.seenAt },
-      }, p.i, caller, now, true));
+      note(f, value, previous, open);
     }
     out.push(p);
   }
@@ -272,6 +343,8 @@ async function redirect(env: Env, ops: Prepared[]): Promise<(p: Prepared, name: 
   const { results } = await env.DB.prepare("SELECT row_table, row_key, other_key FROM same_as WHERE verdict = 'same' AND deleted = 0").all<Row>();
   if (!results.length) return (_p, _name, v) => v;
   const to = new Map(results.map((r) => [`${r.row_table}|${r.row_key}`, r.other_key as string]));
+  // A merge undone in this request no longer redirects.
+  for (const p of ops) if (p.name === 'same_as' && p.set.get('deleted') === 1) to.delete(`${p.key[0]}|${p.key[1]}`);
   const follow = (table: string, keyJson: string) => {
     for (let n = 0; n < 5 && to.has(`${table}|${keyJson}`); n++) keyJson = to.get(`${table}|${keyJson}`)!;
     return keyJson;
@@ -459,7 +532,7 @@ export async function applyOps(env: Env, caller: Caller, source: string, rawOps:
   const batch = crypto.randomUUID();
   const stmts: D1PreparedStatement[] = [];
   const logIdx: number[] = [];
-  const imported = (p: Prepared, field: string) => (opts.importOf ? opts.importOf(p.name, p.keyJson, field) : !!opts.import) ? 1 : 0;
+  const imported = (p: Prepared, field: string) => (opts.importOf ? opts.importOf(p.name, p.keyJson, field) : !!opts.import && !p.merged?.has(field)) ? 1 : 0;
   const log = (p: Prepared, field: string, oldSql: string, oldArgs: Value[], value: Value, where = { sql: '', args: [] as Value[] }) => {
     logIdx.push(stmts.length);
     stmts.push(env.DB.prepare(

@@ -1,6 +1,8 @@
 // Interface d'administration : un miroir local de la base (via /v1/sync), lu et modifié par l'API.
 // Tout le texte venant de la base passe par des nœuds texte : jamais d'innerHTML.
 
+import { reviewItems, reviewView } from './review.js';
+
 const PAGE = 300;
 const THEME_KEY = 'adb_theme';
 
@@ -202,6 +204,8 @@ function confirmBox(title, text, okLabel, danger = true) {
 
 // ── API ──
 async function api(method, path, body) {
+  // Only the last decision can be undone, and only while nothing else was sent.
+  if (method !== 'GET') S.undo = null;
   const res = await fetch(path, {
     method,
     headers: { authorization: `Bearer ${S.token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
@@ -290,6 +294,7 @@ function display(table, name, v, row) {
   if (name === 'deleted') return v ? 'oui' : 'non';
   if (name === 'contributor' || name === 'created_by') return S.who.get(v) || `#${v}`;
   if (!f) return String(v);
+  if (table === 'maps' && (name === 'blocked' || name === 'free')) return `${bitCount(v)} cases`;
   if (f.ref) return refLabel(f.ref, v);
   if (f.refBy) {
     const target = f.refBy.tables[row?.[f.refBy.field]];
@@ -315,6 +320,7 @@ function refLink(table, name, v, row) {
   if (!target || target.startsWith('list:') || v == null || v === '') return null;
   return get(target, [v]) ? `#/r/${target}/${encodeURIComponent(JSON.stringify([v]))}` : null;
 }
+const bitCount = (b64) => [...atob(b64)].reduce((n, c) => { for (let v = c.charCodeAt(0); v; v &= v - 1) n++; return n; }, 0);
 const fold = (s) => String(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const fmtDate = (iso) => (iso ? new Date(iso).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '');
 
@@ -346,7 +352,8 @@ function renderLogin(error) {
 }
 
 // La version de cette page, pour recharger celle mise en ligne depuis.
-const appTag = () => fetch(import.meta.url, { method: 'HEAD', cache: 'no-cache' }).then((r) => r.headers.get('etag')).catch(() => null);
+const appTag = () => Promise.all([import.meta.url, new URL('review.js', import.meta.url)].map((u) => fetch(u, { method: 'HEAD', cache: 'no-cache' }).then((r) => r.headers.get('etag'))))
+  .then((tags) => tags.join()).catch(() => null);
 const loadedTag = appTag();
 async function newVersion() {
   const [was, now] = await Promise.all([loadedTag, appTag()]);
@@ -390,8 +397,7 @@ function renderNav(active) {
     item('#/', 'home', 'Vue d’ensemble', null, active === 'home'),
     item('#/atlas', 'compass', 'Atlas des cartes', null, active === 'atlas'),
     item('#/journal', 'journal', 'Journal', null, active === 'journal'),
-    item('#/check', 'check', 'À vérifier', toCheck().length + gameChanges().length, active === 'check'),
-    item('#/same', 'link', 'Doublons', duplicates().length, active === 'same'),
+    item('#/check', 'check', 'À vérifier', reviewItems().length, active === 'check'),
     S.me.role === 'admin' && item('#/contributors', 'users', 'Contributeurs', null, active === 'contributors'),
     GROUPS.map(([g, tables]) => [h('div', { class: 'group' }, g),
       tables.map((t) => item(`#/t/${t}`, TABLE_ICON[t] || 'link', tableLabel(t), live(t).length, active === t))]),
@@ -469,8 +475,7 @@ function route() {
     if (parts[0] === 'atlas') return atlas();
     if (parts[0] === 'new' && T(parts[1])) return recordView(parts[1], null, JSON.parse(params.get('prefill') || '{}'));
     if (parts[0] === 'journal') return journal(params);
-    if (parts[0] === 'check') return checkView();
-    if (parts[0] === 'same') return duplicatesView(params);
+    if (parts[0] === 'check' || parts[0] === 'same') return reviewView();
     if (parts[0] === 'contributors' && S.me.role === 'admin') return contributorsView();
   } catch (e) {
     console.error(e);
@@ -1128,24 +1133,6 @@ function checkHref(table, row) {
   if (place) return linkTo('quests', get('quests', [place.quest]));
   return linkTo(table, row);
 }
-function checkView() {
-  renderNav('check');
-  const all = toCheck();
-  const byTable = new Map();
-  for (const x of all) (byTable.get(x.table) || byTable.set(x.table, []).get(x.table)).push(x.row);
-  fill($main,
-    h('div', { class: 'head' }, h('h1', {}, 'À vérifier'), h('span', { class: 'sub' }, `${all.length} ligne${all.length > 1 ? 's' : ''}`)),
-    h('p', { class: 'muted' }, 'Des valeurs déduites par un outil plutôt que vues ou saisies par quelqu’un. Ouvre la ligne, corrige-la si besoin, puis marque-la comme vérifiée.'),
-    gameChangesCard(),
-    !all.length && !gameChanges().length && h('div', { class: 'banner' }, 'Rien à vérifier.'),
-    [...byTable].map(([table, rows]) => h('div', { class: 'card section' },
-      h('div', { class: 'card-head' }, icon(TABLE_ICON[table] || 'link', 14), h('h3', {}, tableLabel(table)), h('span', { class: 'chip' }, rows.length)),
-      h('div', { class: 'scroll' }, h('table', {}, h('tbody', {}, rows.map((r) => h('tr', {},
-        h('td', {}, h('a', { href: checkHref(table, r) }, table === 'dialogs' ? `${refLabel('npcs', r.npc)} : « ${r.text.slice(0, 70)}${r.text.length > 70 ? '…' : ''} »` : title(table, r))),
-        h('td', { class: 'muted' }, r.to_check),
-        h('td', {}, btn('C’est vérifié', { small: true, icon: 'check', onclick: () => markChecked(table, r) }))))))))));
-}
-
 // ── Ce que les outils voient ──
 // Un champ corrigé par quelqu'un ne change que si un outil en voit une nouvelle valeur après la correction. Sinon, ce
 // qu'il voit et qui diffère de la correction attend ici.
@@ -1153,42 +1140,6 @@ const gameChanges = () => live('game_values').filter((g) => g.open && T(g.row_ta
 const keyObj = (table, r) => Object.fromEntries(T(table).key.map((k) => [k, r[k]]));
 const gvKey = (g) => ({ row_table: g.row_table, row_key: g.row_key, field: g.field, source: g.source });
 const gvValue = (v) => { try { return JSON.parse(v); } catch { return undefined; } };
-async function settleGame(g, take) {
-  const key = JSON.parse(g.row_key);
-  const ops = [{ table: 'game_values', key: gvKey(g), set: { open: false } }];
-  if (take) ops.unshift({ table: g.row_table, key: Object.fromEntries(T(g.row_table).key.map((k, i) => [k, key[i]])), set: { [g.field]: gvValue(g.value) } });
-  await write(ops);
-  await sync();
-  toast(take ? 'Valeur de l’outil prise' : 'Ta valeur est gardée');
-  route();
-}
-function gameChangesCard() {
-  const list = gameChanges();
-  if (!list.length) return null;
-  const val = (g, v) => {
-    if (v == null) return '—';
-    if (v.startsWith('#')) return '(trop long)';
-    return display(g.row_table, g.field, gvValue(v), get(g.row_table, JSON.parse(g.row_key))) || '(vide)';
-  };
-  return h('div', { class: 'card section' },
-    h('div', { class: 'card-head' }, icon('refresh', 14), h('h3', {}, 'Un outil voit autre chose'), h('span', { class: 'chip' }, list.length)),
-    h('p', { class: 'muted' }, 'Ces champs ont été corrigés à la main, et un outil y voit une autre valeur. Elle n’est prise d’elle-même que si l’outil la voit changer après la correction. Prendre la sienne ou garder la tienne.'),
-    h('div', { class: 'scroll' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Ligne'), h('th', {}, 'Champ'), h('th', {}, 'Valeur actuelle'), h('th', {}, 'Outil'), h('th', {}, 'Il disait'), h('th', {}, 'Il voit'), h('th', {}))),
-      h('tbody', {}, list.map((g) => {
-        const row = get(g.row_table, JSON.parse(g.row_key));
-        return h('tr', {},
-          h('td', {}, row ? h('a', { href: checkHref(g.row_table, row) }, `${tableLabel(g.row_table)} : ${title(g.row_table, row)}`) : g.row_key),
-          h('td', {}, fieldLabel(g.field)),
-          h('td', {}, row ? display(g.row_table, g.field, row[g.field], row) || '(vide)' : '—'),
-          h('td', { class: 'muted' }, g.source),
-          h('td', { class: 'muted' }, val(g, g.previous)),
-          h('td', {}, h('b', {}, val(g, g.value))),
-          h('td', {}, !g.value.startsWith('#') && btn('Prendre la sienne', { small: true, icon: 'check', onclick: () => settleGame(g, true) }), ' ',
-            btn('Garder la mienne', { small: true, variant: 'ghost', onclick: () => settleGame(g, false) })));
-      })))));
-}
-
 // ── Doublons ──
 // Des lignes assez proches pour être la même chose : noms ou textes presque identiques (lettres, accents, chiffres et
 // ponctuation mis à part), dans le même cadre (même quête, même PNJ, même carte…). Le score est la part de groupes de
@@ -1257,6 +1208,7 @@ function rowSet(table, r) {
 // Fusion : la ligne gardée prend les champs vides de l'autre ; tout ce qui pointait vers l'autre pointe vers elle (une
 // ligne dont la clé change est recréée à la nouvelle clé, sauf si elle y existe déjà) ; l'autre est supprimée, et la
 // paire notée, pour que les imports écrivent désormais sur la ligne gardée.
+/** Returns the number of the change before the merge, to undo it. */
 async function mergeRows(table, keep, drop) {
   const t = T(table);
   const ops = [];
@@ -1285,52 +1237,13 @@ async function mergeRows(table, keep, drop) {
   }
   ops.push(...creates, ...sets, ...deletes.reverse(), { table, key: keyObj(table, drop), delete: true },
     { table: 'same_as', key: { row_table: table, row_key: keyOf(table, drop), other_key: keyOf(table, keep) }, set: { verdict: 'same' } });
-  for (let i = 0; i < ops.length; i += 200) await write(ops.slice(i, i + 200));
-  await sync();
-  toast(`Fusionné dans « ${title(table, keep)} »`);
-  route();
+  let since = null;
+  for (let i = 0; i < ops.length; i += 200) {
+    const r = await write(ops.slice(i, i + 200));
+    since ??= r.seq - r.changes;
+  }
+  return since;
 }
-async function notSame(table, a, b) {
-  const [x, y] = [keyOf(table, a), keyOf(table, b)].sort();
-  await write([{ table: 'same_as', key: { row_table: table, row_key: x, other_key: y }, set: { verdict: 'different' } }]);
-  await sync();
-  route();
-}
-function pairCard({ table, a, b, score }) {
-  const t = T(table);
-  const fields = Object.keys({ ...t.fields, ...(t.content ? S.schema.content_fields : {}) })
-    .filter((k) => (a[k] != null && a[k] !== '') || (b[k] != null && b[k] !== ''));
-  const side = (r, other) => h('div', {},
-    h('a', { href: linkTo(table, r) }, h('b', {}, title(table, r))),
-    h('table', {}, h('tbody', {}, fields.map((k) => h('tr', { class: (r[k] ?? null) !== (other[k] ?? null) ? 'dirty' : '' },
-      h('td', { class: 'muted' }, fieldLabel(k)), h('td', {}, String(display(table, k, r[k], r) ?? '').slice(0, 300)))))),
-    h('div', { class: 'muted' }, `${usages(table, r).reduce((n, u) => n + u.rows.length, 0)} lignes y renvoient · ${fmtDate(r.created_at)}`));
-  return h('div', { class: 'card section' },
-    h('div', { class: 'card-head' }, icon(TABLE_ICON[table] || 'link', 14), h('h3', {}, tableLabel(table)), h('span', { class: 'chip' }, `${Math.round(score * 100)} %`)),
-    h('div', { class: 'pair' }, side(a, b), side(b, a)),
-    h('div', { class: 'pair-actions' },
-      btn('Même chose : garder la gauche', { small: true, icon: 'check', onclick: async () => (await confirmBox('Fusionner', `« ${title(table, b)} » sera fusionné dans « ${title(table, a)} » puis supprimé.`, 'Fusionner', false)) && mergeRows(table, a, b) }),
-      btn('Même chose : garder la droite', { small: true, icon: 'check', onclick: async () => (await confirmBox('Fusionner', `« ${title(table, a)} » sera fusionné dans « ${title(table, b)} » puis supprimé.`, 'Fusionner', false)) && mergeRows(table, b, a) }),
-      btn('Différents', { small: true, variant: 'ghost', onclick: () => notSame(table, a, b) })));
-}
-function duplicatesView(params) {
-  renderNav('same');
-  const all = duplicates();
-  const only = params.get('table');
-  const shown = all.filter((d) => !only || d.table === only);
-  const counts = new Map();
-  for (const d of all) counts.set(d.table, (counts.get(d.table) || 0) + 1);
-  fill($main,
-    h('div', { class: 'head' }, h('h1', {}, 'Doublons possibles'), h('span', { class: 'sub' }, `${all.length} paire${all.length > 1 ? 's' : ''}`)),
-    h('p', { class: 'muted' }, 'Des lignes assez proches pour être la même chose (nom ou texte presque identique, dans la même quête, chez le même PNJ, sur une carte de même taille…). « Même chose » fusionne les deux ; « Différents » ne la propose plus.'),
-    h('div', { class: 'chips' },
-      h('a', { href: '#/same', class: 'chip' + (only ? '' : ' hi') }, 'Tout'),
-      [...counts].map(([table, n]) => h('a', { href: `#/same?table=${table}`, class: 'chip' + (only === table ? ' hi' : '') }, `${tableLabel(table)} ${n}`))),
-    !shown.length && h('div', { class: 'banner' }, 'Aucun doublon possible.'),
-    shown.slice(0, 50).map(pairCard),
-    shown.length > 50 && h('p', { class: 'muted' }, `Et ${shown.length - 50} autres : traite d'abord celles-ci.`));
-}
-
 // ── Dialogues ──
 /** The quests a dialogue is said in. */
 const placesOf = (d) => live('dialog_places').filter((p) => p.npc === d.npc && p.dialog === d.dialog);
@@ -1719,5 +1632,13 @@ function questWalkthrough(q) {
       steps.length ? h('ol', { class: 'qsteps' }, steps.map(stepBlock)) : h('div', { class: 'muted' }, 'Aucune étape relevée.'),
       !rewards.length && h('div', { class: 'muted qend' }, 'Aucune récompense relevée.')));
 }
+
+export {
+  S, T, IMAGE_FIELDS, TABLE_ICON, api, btn, checkHref, columnsOf, confirmBox, display, duplicates, fieldLabel, fill, fmtDate, gameChanges,
+  get, gvKey, gvValue, h, icon, inputFor, itemVersions, keyObj, keyOf, linkTo, live, mapCells, mergeRows, onMap, overview, placesOf,
+  questWalkthrough, refFields, refLabel, refPicker, renderNav, rewardList, route, rowSet, sync, tableLabel, thumb, title, toast, toCheck,
+  usages, valueNode, warpLabel, write,
+};
+export const $view = () => $main;
 
 start();

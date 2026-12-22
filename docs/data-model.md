@@ -268,9 +268,11 @@ La version d'une fiche se déduit de son `seen_at` : « vu après la mise à jou
   relevé précédent, vue après la correction : un outil mal réglé ou en retard répète sa valeur et ne l'efface pas ; une
   vraie mise à jour du jeu change ce qu'il voit, et le champ la suit. Sinon, une valeur qui diffère de la correction
   attend dans « À vérifier » (`open`) : prendre celle de l'outil ou garder la sienne.
+- Les cases d'une carte corrigée suivent la même règle case par case : une case pas encore vue est ajoutée, seule une
+  case bloquée d'un côté et libre de l'autre attend une personne.
 - Annuler une correction rend le champ aux imports ; annuler un import est une correction.
-- Deux lignes qui sont la même chose (un texte que le jeu a reformulé, une carte relevée deux fois) : l'onglet
-  « Doublons » propose les paires assez proches (texte ou nom presque identique, dans le même cadre). « Même chose »
+- Deux lignes qui sont la même chose (un texte que le jeu a reformulé, une carte relevée deux fois) : la page
+  « À vérifier » propose les paires assez proches (texte ou nom presque identique, dans le même cadre). « Même chose »
   fusionne : la ligne gardée prend les champs vides de l'autre, tout ce qui pointait vers l'autre pointe vers elle, et
   la paire est notée dans `same_as` (`same`) pour que les imports écrivent désormais sur la ligne gardée.
   « Différents » est noté aussi (`different`) : la paire n'est plus proposée.
