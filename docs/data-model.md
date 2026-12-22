@@ -94,7 +94,7 @@ Petites listes gérées par les admins, pour que les trois outils emploient les 
 | `npcs` | type + id du jeu (`questNpc:53`) | nom, description, carte, x, y, `map_icon`, `portrait`, `person` (slug du nom : le même personnage placé ailleurs, sous un autre id, a le même) |
 | `items` | slug du nom ; un équipement : slug du nom + code (`insigne-du-conscrit-ufbw`) | voir ci-dessous |
 | `skills` | id du jeu (`20`) ; slug du nom (`boule-de-feu-2`) tant qu'il n'est pas vu | id du jeu, nom, rang (I, II…), classe, type, description, coût en PA, coût en mana, recharge, portée, niveau minimum, nombre d'améliorations maximum, image |
-| `quests` | id du jeu ; slug du nom (`penurie-de-fer`) tant qu'il n'est pas vu | id du jeu, nom, description, niveau minimum, répétable, faction (quête réservée à ses membres) ; les gains sont dans `quest_rewards` |
+| `quests` | id du jeu ; slug du nom (`penurie-de-fer`) tant qu'il n'est pas vu | id du jeu, nom, description, niveau minimum, répétable, faction (quête réservée à ses membres), `mapped` (oui : une personne l'a vérifiée, entièrement relevée ; vide : relevé en cours ; seul un admin le change, à la main) ; les gains sont dans `quest_rewards` |
 | `dialogs` | PNJ + id du dialogue (donné par la base) | texte ; ouvre la conversation (oui/non) ; dialogue dont il est le rappel ; `step_id` du jeu (seulement s'il a des réponses) ; ses quêtes sont dans `dialog_places` |
 | `recipes` | id du jeu ; `métier-résultat` (`tanner-bottes-renforcees`) tant qu'il n'est pas vu | objet obtenu, quantité, métier, grade, niveau, coût en PA, durée |
 

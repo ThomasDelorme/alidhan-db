@@ -28,6 +28,7 @@ const GROUPS = [
   ['Référentiel', ['lists', 'events', 'event_editions', 'updates']],
 ];
 const FIELD_LABELS = {
+  mapped: 'Relevé',
   id: 'Identifiant', name: 'Nom', description: 'Description', image: 'Image', level: 'Niveau', hp: 'PV',
   damage: 'Dégâts', danger: 'Danger', respawn_seconds: 'Réapparition (s)', variant: 'Variante',
   map: 'Carte', x: 'X', y: 'Y', map_icon: 'Icône sur la carte', portrait: 'Portrait', category: 'Catégorie',
@@ -109,6 +110,7 @@ function icon(name, size = 16) {
 
 // Points à vérifier : une ligne y figure tant qu'il lui manque quelque chose d'utile.
 const CHECKS = [
+  { id: 'quests-wip', table: 'quests', label: 'Quêtes au relevé en cours', test: (r) => r.mapped !== 1 },
   { id: 'maps-size', table: 'maps', label: 'Cartes sans dimensions', test: (r) => r.width == null || r.height == null },
   { id: 'maps-zone', table: 'maps', label: 'Cartes sans zone', test: (r) => !r.zone },
   { id: 'mobs-stats', table: 'mobs', label: 'Monstres sans niveau ou PV', test: (r) => r.level == null || r.hp == null },
@@ -293,6 +295,7 @@ function listOptions(list) {
 }
 /** Text shown for a value: names instead of ids, oui/non, dates. */
 function display(table, name, v, row) {
+  if (name === 'mapped') return mappedLabel(v);
   if (v === null || v === undefined || v === '') return '';
   const f = T(table).fields[name] || S.schema.content_fields[name];
   if (name === 'deleted') return v ? 'oui' : 'non';
@@ -534,6 +537,7 @@ function tableView(table, params) {
     const q = fold(v.q.trim());
     let rows = [...(S.rows[table]?.values() || [])].filter((r) => v.deleted || !r.deleted);
     if (check) rows = rows.filter((r) => !r.deleted && check.test(r));
+    if (table === 'quests' && v.mapped != null) rows = rows.filter((r) => (r.mapped === 1) === v.mapped);
     const text = new Map(rows.map((r) => [r, cols.map((c) => display(table, c, r[c], r))]));
     if (q) rows = rows.filter((r) => fold(text.get(r).join(' ') + ' ' + keyOf(table, r)).includes(q));
     if (v.sort) {
@@ -574,6 +578,8 @@ function tableView(table, params) {
     check && h('div', { class: 'banner' }, `Filtre « ${check.label} ». `, h('a', { href: `#/t/${table}` }, 'Tout afficher')),
     h('div', { class: 'card' },
       h('div', { class: 'toolbar' }, search,
+        table === 'quests' && h('select', { 'aria-label': 'Relevé', onchange: (e) => { v.mapped = { yes: true, no: false }[e.target.value] ?? null; v.limit = PAGE; draw(); } },
+          [['', 'Relevé : toutes'], ['no', 'En cours'], ['yes', 'Complètes']].map(([k, label]) => h('option', { value: k, selected: k === ({ true: 'yes', false: 'no' }[v.mapped] ?? '') }, label))),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: v.deleted, onchange: (e) => { v.deleted = e.target.checked; draw(); } }), 'Afficher les lignes supprimées')),
       h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, head), tbody)), more));
   draw();
@@ -1119,6 +1125,18 @@ function itemVersions(item) {
 /** Content rows a tool deduced, waiting for a person to check them. */
 const toCheck = () => Object.entries(S.schema.tables).filter(([, t]) => t.content)
   .flatMap(([table]) => live(table).filter((r) => r.to_check).map((row) => ({ table, row })));
+const mappedLabel = (v) => (v === 1 ? 'Complète' : 'En cours');
+const mappedChip = (q) => h('span', { class: `chip ${q.mapped === 1 ? 'npc' : 'warn'}`, title: q.mapped === 1 ? 'Quête entièrement relevée' : 'Il reste des choses à relever' }, mappedLabel(q.mapped));
+async function setMapped(q, mapped) {
+  try {
+    await write([{ table: 'quests', key: { id: q.id }, set: { mapped } }]);
+    await sync();
+    toast(mapped ? 'Quête marquée complète' : 'Quête remise en cours');
+    route();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
 async function markChecked(table, row) {
   await write([{ table, key: Object.fromEntries(T(table).key.map((k) => [k, row[k]])), set: { to_check: null } }]);
   await sync();
@@ -1217,7 +1235,7 @@ function rowSet(table, r) {
 async function mergeRows(table, keep, drop) {
   const t = T(table);
   const ops = [];
-  const fillIn = Object.fromEntries(Object.entries(rowSet(table, drop)).filter(([k]) => k !== 'to_check' && (keep[k] == null || keep[k] === '')));
+  const fillIn = Object.fromEntries(Object.entries(rowSet(table, drop)).filter(([k]) => k !== 'to_check' && k !== 'mapped' && (keep[k] == null || keep[k] === '')));
   if (Object.keys(fillIn).length) ops.push({ table, key: keyObj(table, keep), set: fillIn });
   const changed = new Map();
   for (const u of usages(table, drop)) {
@@ -1626,7 +1644,8 @@ function questWalkthrough(q) {
     || (p.required === q.id && !(p.kind === 'excludes' && live('quest_prereqs').some((o) => o.quest === q.id && o.required === p.quest))));
   const qlink = (id) => h('a', { href: linkTo('quests', get('quests', [id]) || { id }) }, refLabel('quests', id));
   return h('div', { class: 'section card' },
-    h('div', { class: 'card-head' }, icon('quest', 14), h('h3', {}, 'Déroulé'),
+    h('div', { class: 'card-head' }, icon('quest', 14), h('h3', {}, 'Déroulé'), mappedChip(q),
+      S.me.role === 'admin' && btn(q.mapped === 1 ? 'Remettre en cours' : 'Marquer comme complète', { small: true, icon: q.mapped === 1 ? 'edit' : 'check', onclick: () => setMapped(q, q.mapped === 1 ? null : true) }),
       btn('Modifier en graphe', { variant: 'primary', icon: 'edit', href: `#/quest/${encodeURIComponent(q.id)}` })),
     h('div', { class: 'body' },
       links.length > 0 && h('div', { class: 'qlinks' }, links.map((p) => h('div', {},
@@ -1642,7 +1661,7 @@ function questWalkthrough(q) {
 
 export {
   S, T, IMAGE_FIELDS, TABLE_ICON, api, btn, checkHref, columnsOf, confirmBox, display, duplicates, fieldLabel, fill, fmtDate, fold, gameChanges,
-  get, gvKey, gvValue, h, icon, inputFor, itemVersions, keyObj, keyOf, linkTo, live, mapCells, mergeRows, modal, onMap, overview, placesOf,
+  get, gvKey, gvValue, h, icon, inputFor, itemVersions, keyObj, keyOf, linkTo, live, mapCells, mappedChip, mergeRows, modal, onMap, overview, placesOf,
   questWalkthrough, refFields, refLabel, refPicker, renderNav, rewardList, route, rowSet, sync, tableLabel, thumb, title, toast, toCheck,
   usages, valueNode, warpLabel, write,
 };

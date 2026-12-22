@@ -234,4 +234,24 @@ describe('the quest graph', () => {
     s = await save(s.db, s.base, s.Q);
     expect(await row('dialog_places', 'npc = ?', 'questNpc:9')).toMatchObject({ step: null, deleted: 0 });
   });
+
+  it('is marked fully mapped by hand only', async () => {
+    await ok([{ table: 'quests', key: { id: 'w' }, set: { name: 'Charité' } }]);
+    const mark = [{ table: 'quests', key: { id: 'w' }, set: { mapped: true } }];
+    const refused = { status: 400, body: { field: 'mapped' } };
+    expect(await write(tool.token, mark, 'aika')).toMatchObject(refused);
+    expect(await write(root, mark, 'aika')).toMatchObject(refused);
+    expect(await call('POST', '/v1/changes', { token: root, body: { source: 'admin', import: true, ops: [{ ...mark[0], set: { mapped: true, seen_at: T0 } }] } })).toMatchObject(refused);
+    let s: any = await open('w');
+    expect(s.Q.mapped).toBeNull();
+    s.Q.mapped = 1;
+    s = await save(s.db, s.base, s.Q);
+    expect(await row('quests', 'id = ?', 'w')).toMatchObject({ mapped: 1 });
+    await imported([{ table: 'quests', key: { id: 'w' }, set: { name: 'Charité contre Légende' } }, step('w', 0, { text: 'Encore une étape.' })]);
+    expect(await row('quests', 'id = ?', 'w')).toMatchObject({ mapped: 1 });
+    s = await open('w');
+    s.Q.mapped = null;
+    await save(s.db, s.base, s.Q);
+    expect(await row('quests', 'id = ?', 'w')).toMatchObject({ mapped: null });
+  });
 });

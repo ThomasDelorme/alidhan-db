@@ -12,7 +12,7 @@ const KEYS = {
   quest_option_needs: ['quest', 'choice', 'option', 'need'], quest_rewards: ['quest', 'reward'], dialogs: ['npc', 'dialog'],
   dialog_places: ['npc', 'dialog', 'quest'], dialog_options: ['npc', 'dialog', 'option_id'],
 };
-const BOOLS = new Set(['gives', 'seen', 'fixed_name', 'correct', 'quest_item', 'deleted']);
+const BOOLS = new Set(['gives', 'seen', 'fixed_name', 'correct', 'quest_item', 'mapped', 'deleted']);
 const keyOf = (table, r) => JSON.stringify((KEYS[table] ?? ['id']).map((k) => r[k]));
 const live = (db, table) => db.rows(table).filter((r) => !r.deleted);
 const find = (db, table, key) => (db.get ? db.get(table, key) : db.rows(table).find((r) => keyOf(table, r) === JSON.stringify(key)));
@@ -52,7 +52,7 @@ export function load(db, quest) {
   const of = (t) => live(db, t).filter((r) => r.quest === quest);
   const took = (table, r) => { (base.managed[table] ??= []).push(keyOf(table, r)); return r; };
   const row = quest == null ? null : find(db, 'quests', [quest]);
-  const Q = { id: row ? row.id : null, name: row?.name ?? '', level: row?.min_level ?? null, roles: [], nodes: [], merged: [], creates: [] };
+  const Q = { id: row ? row.id : null, name: row?.name ?? '', level: row?.min_level ?? null, mapped: row?.mapped ?? null, roles: [], nodes: [], merged: [], creates: [] };
   const npcs = new Map(live(db, 'npcs').map((x) => [x.id, x]));
 
   for (const r of of('quest_roles').sort((a, b) => a.role - b.role)) {
@@ -421,7 +421,7 @@ export function changes(db, base, Q0) {
   const nextNeed = {};
   const nextReward = next('quest_rewards', 'reward', Q.nodes.flatMap((x) => [...x.gains, ...x.outs.flatMap((o) => o.gains)]).map((g) => g.n));
 
-  put('quests', [quest], { name: Q.name.trim(), min_level: Q.level });
+  put('quests', [quest], { name: Q.name.trim(), min_level: Q.level, mapped: Q.mapped });
   for (const c of Q.creates) if (Q.nodes.some((x) => [x, ...x.outs].some((y) => y.gains.some((g) => g.kind === 'quest' && g.target === c.id)))) put('quests', [c.id], { name: c.name });
 
   // Rôles : une ligne seulement pour ceux que les donneurs et les PNJ des étapes ne suffisent pas à dire.

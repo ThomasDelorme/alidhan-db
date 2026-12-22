@@ -1,7 +1,7 @@
 // Éditeur de quête : le graphe à gauche, tout ce qu'on sait du bloc choisi à droite. La logique est dans questmodel.js.
 import * as M from './questmodel.js';
 import {
-  S, T, api, btn, confirmBox, display, fill, fmtDate, fold, get, h, icon, linkTo, live, modal, placesOf, refLabel, refPicker, renderNav, route, sync, thumb, toast, write, $view,
+  S, T, api, btn, confirmBox, display, fill, fmtDate, fold, get, h, icon, linkTo, live, mappedChip, modal, placesOf, refLabel, refPicker, renderNav, route, sync, thumb, toast, write, $view,
 } from './app.js';
 import { undoLast } from './review.js';
 
@@ -745,7 +745,9 @@ function bars() {
     !E.list && [btn('−', { small: true, title: 'Dézoomer', onclick: () => zoom(E.zoom - 0.1) }), h('span', { class: 'qg-zoom muted' }, `${Math.round(E.zoom * 100)} %`), btn('+', { small: true, title: 'Zoomer', onclick: () => zoom(E.zoom + 0.1) }),
       btn('Tout voir', { small: true, onclick: () => zoom(Math.min(E.view.clientWidth / E.width, E.view.clientHeight / E.height, 1)) })],
     btn(E.list ? 'Voir en graphe' : 'Voir en liste', { small: true, onclick: () => { E.list = !E.list; E.fitted = false; draw(); } }));
-  fill(E.head, h('h1', {}, E.Q.name || 'Nouvelle quête'), dirty && h('span', { class: 'chip warn' }, 'pas enregistrée'),
+  fill(E.head, h('h1', {}, E.Q.name || 'Nouvelle quête'), mappedChip(E.Q),
+    S.me.role === 'admin' && btn(E.Q.mapped === 1 ? 'Remettre en cours' : 'Marquer comme complète', { small: true, icon: E.Q.mapped === 1 ? 'edit' : 'check', onclick: () => edit((Q) => { Q.mapped = Q.mapped === 1 ? null : 1; }) }),
+    dirty && h('span', { class: 'chip warn' }, 'pas enregistrée'),
     !dirty && S.undo?.quest && S.me.role === 'admin' && btn('Annuler le dernier enregistrement', { icon: 'undo', onclick: undoLast }),
     dirty && btn('Tout abandonner', { onclick: async () => { if (await confirmBox('Abandonner les modifications ?', 'Tout ce qui n’est pas enregistré sur cette quête sera perdu.', 'Abandonner')) { drafts.delete(E.key); route(); } } }),
     btn('Enregistrer tout', { variant: 'primary', disabled: !dirty || !can, onclick: save }));

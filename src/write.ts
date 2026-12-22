@@ -431,6 +431,9 @@ export async function applyOps(env: Env, caller: Caller, source: string, rawOps:
   const now = new Date().toISOString();
   const named = await resolveDialogs(rawOps);
   let ops = named.ops.map((op, i) => prepare(op, i, caller, now));
+  if (opts.import || caller.role !== 'admin' || (source !== 'admin' && !opts.bypassOwnership)) {
+    for (const p of ops) for (const name of p.set.keys()) if (p.t.fields[name]?.manual) fail(p.i, 'Set by hand by an admin only', name);
+  }
   const givenId = new Map(ops.filter((p) => p.name === 'dialogs').map((p) => [p.i, p.key[1]]));
   let follow = await redirect(env, ops);
   // Undo and the admin page write rows as given.

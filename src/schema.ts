@@ -17,6 +17,8 @@ export interface Field {
   min?: number;
   /** A dialogue's id: the database computes it from the text, a writer may give `{ text }` instead. */
   dialog?: true;
+  /** Set by an admin only, never by a tool or an import. */
+  manual?: true;
 }
 
 /** A composite reference: `cols` maps local fields to the parent's key fields. */
@@ -170,7 +172,7 @@ export const TABLES: Record<string, Table> = {
     key: ['id'], write: 'contributor', content: true,
     fields: {
       id: slug(), game_id: gameId(), name: text({ required: true }), description: long(), min_level: nat(), repeatable: { type: 'bool' },
-      faction: ref('factions'),
+      faction: ref('factions'), mapped: { type: 'bool', manual: true },
     },
   },
   recipes: {
