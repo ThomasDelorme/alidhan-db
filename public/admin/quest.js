@@ -746,7 +746,7 @@ function bars() {
       btn('Tout voir', { small: true, onclick: () => zoom(Math.min(E.view.clientWidth / E.width, E.view.clientHeight / E.height, 1)) })],
     btn(E.list ? 'Voir en graphe' : 'Voir en liste', { small: true, onclick: () => { E.list = !E.list; E.fitted = false; draw(); } }));
   fill(E.head, h('h1', {}, E.Q.name || 'Nouvelle quête'), mappedChip(E.Q),
-    S.me.role === 'admin' && btn(E.Q.mapped === 1 ? 'Remettre en cours' : 'Marquer comme complète', { small: true, icon: E.Q.mapped === 1 ? 'edit' : 'check', onclick: () => edit((Q) => { Q.mapped = Q.mapped === 1 ? null : 1; }) }),
+    S.me.role === 'admin' && btn(E.Q.mapped === 1 ? 'Repasser en WIP' : 'Valider la fiche', { small: true, icon: E.Q.mapped === 1 ? 'edit' : 'check', onclick: () => edit((Q) => { Q.mapped = Q.mapped === 1 ? null : 1; }) }),
     dirty && h('span', { class: 'chip warn' }, 'pas enregistrée'),
     !dirty && S.undo?.quest && S.me.role === 'admin' && btn('Annuler le dernier enregistrement', { icon: 'undo', onclick: undoLast }),
     dirty && btn('Tout abandonner', { onclick: async () => { if (await confirmBox('Abandonner les modifications ?', 'Tout ce qui n’est pas enregistré sur cette quête sera perdu.', 'Abandonner')) { drafts.delete(E.key); route(); } } }),

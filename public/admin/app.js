@@ -28,7 +28,7 @@ const GROUPS = [
   ['Référentiel', ['lists', 'events', 'event_editions', 'updates']],
 ];
 const FIELD_LABELS = {
-  mapped: 'Relevé',
+  mapped: 'Fiche',
   id: 'Identifiant', name: 'Nom', description: 'Description', image: 'Image', level: 'Niveau', hp: 'PV',
   damage: 'Dégâts', danger: 'Danger', respawn_seconds: 'Réapparition (s)', variant: 'Variante',
   map: 'Carte', x: 'X', y: 'Y', map_icon: 'Icône sur la carte', portrait: 'Portrait', category: 'Catégorie',
@@ -110,7 +110,7 @@ function icon(name, size = 16) {
 
 // Points à vérifier : une ligne y figure tant qu'il lui manque quelque chose d'utile.
 const CHECKS = [
-  { id: 'quests-wip', table: 'quests', label: 'Quêtes au relevé en cours', test: (r) => r.mapped !== 1 },
+  { id: 'quests-wip', table: 'quests', label: 'Fiches de quête WIP', test: (r) => r.mapped !== 1 },
   { id: 'maps-size', table: 'maps', label: 'Cartes sans dimensions', test: (r) => r.width == null || r.height == null },
   { id: 'maps-zone', table: 'maps', label: 'Cartes sans zone', test: (r) => !r.zone },
   { id: 'mobs-stats', table: 'mobs', label: 'Monstres sans niveau ou PV', test: (r) => r.level == null || r.hp == null },
@@ -578,8 +578,8 @@ function tableView(table, params) {
     check && h('div', { class: 'banner' }, `Filtre « ${check.label} ». `, h('a', { href: `#/t/${table}` }, 'Tout afficher')),
     h('div', { class: 'card' },
       h('div', { class: 'toolbar' }, search,
-        table === 'quests' && h('select', { 'aria-label': 'Relevé', onchange: (e) => { v.mapped = { yes: true, no: false }[e.target.value] ?? null; v.limit = PAGE; draw(); } },
-          [['', 'Relevé : toutes'], ['no', 'En cours'], ['yes', 'Complètes']].map(([k, label]) => h('option', { value: k, selected: k === ({ true: 'yes', false: 'no' }[v.mapped] ?? '') }, label))),
+        table === 'quests' && h('select', { 'aria-label': 'Fiche', onchange: (e) => { v.mapped = { yes: true, no: false }[e.target.value] ?? null; v.limit = PAGE; draw(); } },
+          [['', 'Toutes les fiches'], ['no', 'WIP'], ['yes', 'Validées']].map(([k, label]) => h('option', { value: k, selected: k === ({ true: 'yes', false: 'no' }[v.mapped] ?? '') }, label))),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: v.deleted, onchange: (e) => { v.deleted = e.target.checked; draw(); } }), 'Afficher les lignes supprimées')),
       h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, head), tbody)), more));
   draw();
@@ -603,6 +603,7 @@ function inputFor(table, name, f, value, row, onChange) {
       opts.map((o) => h('option', { value: o.value, selected: o.value === value }, o.label || o.value)));
   }
   if (f.type === 'bool') {
+    if (name === 'mapped') return h('select', { onchange: (e) => set(e.target.value ? true : null) }, [['', 'WIP'], ['1', 'Validée']].map(([v, label]) => h('option', { value: v, selected: !!v === !!value }, label)));
     return h('select', { onchange: (e) => set(e.target.value === '' ? null : e.target.value === '1') },
       h('option', { value: '' }, '—'), h('option', { value: '1', selected: value === 1 || value === true }, 'oui'),
       h('option', { value: '0', selected: value === 0 || value === false }, 'non'));
@@ -1125,13 +1126,13 @@ function itemVersions(item) {
 /** Content rows a tool deduced, waiting for a person to check them. */
 const toCheck = () => Object.entries(S.schema.tables).filter(([, t]) => t.content)
   .flatMap(([table]) => live(table).filter((r) => r.to_check).map((row) => ({ table, row })));
-const mappedLabel = (v) => (v === 1 ? 'Complète' : 'En cours');
-const mappedChip = (q) => h('span', { class: `chip ${q.mapped === 1 ? 'npc' : 'warn'}`, title: q.mapped === 1 ? 'Quête entièrement relevée' : 'Il reste des choses à relever' }, mappedLabel(q.mapped));
+const mappedLabel = (v) => (v === 1 ? 'Validée' : 'WIP');
+const mappedChip = (q) => h('span', { class: `chip ${q.mapped === 1 ? 'npc' : 'warn'}`, title: q.mapped === 1 ? 'Fiche relue par un admin : tout est dans la base' : 'Fiche à compléter : il manque peut-être des étapes ou des chemins' }, mappedLabel(q.mapped));
 async function setMapped(q, mapped) {
   try {
     await write([{ table: 'quests', key: { id: q.id }, set: { mapped } }]);
     await sync();
-    toast(mapped ? 'Quête marquée complète' : 'Quête remise en cours');
+    toast(mapped ? 'Fiche validée' : 'Fiche repassée en WIP');
     route();
   } catch (e) {
     toast(e.message, true);
@@ -1645,7 +1646,7 @@ function questWalkthrough(q) {
   const qlink = (id) => h('a', { href: linkTo('quests', get('quests', [id]) || { id }) }, refLabel('quests', id));
   return h('div', { class: 'section card' },
     h('div', { class: 'card-head' }, icon('quest', 14), h('h3', {}, 'Déroulé'), mappedChip(q),
-      S.me.role === 'admin' && btn(q.mapped === 1 ? 'Remettre en cours' : 'Marquer comme complète', { small: true, icon: q.mapped === 1 ? 'edit' : 'check', onclick: () => setMapped(q, q.mapped === 1 ? null : true) }),
+      S.me.role === 'admin' && btn(q.mapped === 1 ? 'Repasser en WIP' : 'Valider la fiche', { small: true, icon: q.mapped === 1 ? 'edit' : 'check', onclick: () => setMapped(q, q.mapped === 1 ? null : true) }),
       btn('Modifier en graphe', { variant: 'primary', icon: 'edit', href: `#/quest/${encodeURIComponent(q.id)}` })),
     h('div', { class: 'body' },
       links.length > 0 && h('div', { class: 'qlinks' }, links.map((p) => h('div', {},
