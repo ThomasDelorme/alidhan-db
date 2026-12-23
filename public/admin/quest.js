@@ -117,8 +117,8 @@ function stepBox(x, ctx, extra = '') {
 }
 function answerBox(o, ctx, note) {
   const kind = o.to === 'stay' ? ' stay' : o.to === '' ? ' unknown' : '';
-  return h('div', { class: `qg-answer${kind}${state(o.id, ctx.lit)}`, 'data-node': o.id, ...press(() => pick(o.id)) }, bang(ctx.bad.has(o.id)),
-    o.to === 'stay' ? '↺ ' : o.to === '' ? '? ' : '', o.label || 'Réponse sans texte', tags(o), note);
+  return h('div', { class: `qg-answer${kind}${state(o.id, ctx.lit)}`, 'data-node': o.id, ...press(() => pick(o.id)) }, bang(ctx.bad.has(o.id)), o.npc && [face(o.npc), ' '],
+    o.to === 'stay' ? '↺ ' : o.to === '' ? '? ' : '', o.label || 'Option sans texte', tags(o), note);
 }
 function walk() {
   let at = M.start(E.Q);
@@ -456,7 +456,7 @@ function dialogs(x) {
   const others = new Set(M.holders(role).map((y) => y.npc).filter((i) => i !== who));
   const names = M.holders(role).map((y) => npcName(y.npc));
   const bare = (s) => M.withoutNames(s.text, names).replace(/\s/g, '');
-  const list = x.says.filter((s) => !others.has(s.npc) || !x.says.some((y) => !others.has(y.npc) && bare(y) === bare(s)));
+  const list = M.stepLines(x).filter((s) => !others.has(s.npc) || !x.says.some((y) => !others.has(y.npc) && bare(y) === bare(s)));
   const box = (s) => {
     const same = [...others].filter((i) => x.says.some((y) => y.npc === i && bare(y) === bare(s)));
     const reminders = live('dialogs').filter((d) => d.npc === s.npc && s.dialog && d.variant_of === s.dialog);
@@ -470,21 +470,28 @@ function dialogs(x) {
     h('div', { class: 'qg-chips' }, btn('Lier un dialogue', { small: true, icon: 'link', onclick: () => dialogPicker(x) }),
       who && btn('En écrire un nouveau', { small: true, variant: 'ghost', icon: 'plus', title: `Un dialogue de ${npcName(who)} absent de la base`, onclick: () => edit(() => { x.says.push({ id: M.uid(), npc: who, dialog: null, text: '' }); }) })));
 }
-/** Ce que le dialogue dit donner et que l'étape ne donne pas encore : à ajouter d'un clic. */
-function announced(x, s) {
-  const gains = M.missingGains(db, x, s.text);
+/** Ce que dit, à cette étape, le PNJ d'une option. */
+const optionDialogs = (x, o) => group('Dialogues', M.optionLines(x, o).map((s) => h('div', { class: 'qg-say' }, h('div', { class: 'qhead' }, h('span', { class: 'chip npc' }, npcName(s.npc)),
+  h('button', { type: 'button', class: 'linkbtn', title: 'Retirer ce dialogue de l’étape', onclick: () => edit(() => { x.says.splice(x.says.indexOf(s), 1); }) }, '✕')),
+h('textarea', { value: s.text, 'aria-label': `Dialogue de ${npcName(s.npc)}`, ...typing((v) => { s.text = v; }) }), announced(x, s, o))),
+!M.optionLines(x, o).length && h('p', { class: 'muted' }, 'Pas encore vus.'),
+h('div', { class: 'qg-chips' }, btn('Lier un dialogue', { small: true, icon: 'link', onclick: () => dialogPicker(x, o.npc) }),
+  btn('En écrire un nouveau', { small: true, variant: 'ghost', icon: 'plus', title: `Un dialogue de ${npcName(o.npc)} absent de la base`, onclick: () => edit(() => { x.says.push({ id: M.uid(), npc: o.npc, dialog: null, text: '' }); }) })));
+/** Ce que le dialogue dit donner et que l'étape (ou l'option `o`) ne donne pas encore : à ajouter d'un clic. */
+function announced(x, s, o = null) {
+  const gains = M.missingGains(db, o ? { gains: [...x.gains, ...o.gains], outs: [] } : x, s.text);
   const add = (list) => edit(() => {
-    for (const g of list) x.gains.push({ id: M.uid(), n: null, old: false, class: null, faction: null, pool: null, variant: null, quest_item: g.kind === 'item' && get('items', [g.target])?.category === 'questObject' ? 1 : null, ...g });
+    for (const g of list) (o ?? x).gains.push({ id: M.uid(), n: null, old: false, class: null, faction: null, pool: null, variant: null, quest_item: g.kind === 'item' && get('items', [g.target])?.category === 'questObject' ? 1 : null, ...g });
   });
   return gains.length > 0 && h('div', { class: 'qg-chips qg-announced' }, h('span', { class: 'muted' }, 'Le texte annonce :'),
     gains.map((g) => h('button', { type: 'button', class: 'qg-item new', title: 'Ajouter aux récompenses', onclick: () => add([g]) }, '+ ', itemText(g))),
     gains.length > 1 && btn(`Tout ajouter (${gains.length})`, { small: true, onclick: () => add(gains) }));
 }
 /** Choisir, sans quitter la quête, les dialogues dits à ce bloc. */
-function dialogPicker(x) {
+function dialogPicker(x, only = null) {
   const nums = M.numbers(E.Q);
   const label = (y) => (y.t === 'start' ? 'Début de la quête' : `Étape ${nums[y.id]}`);
-  const here = new Set([...M.holders(M.roleOf(E.Q, x.role)).map((y) => y.npc), ...x.also, ...x.says.map((s) => s.npc)]);
+  const here = new Set(only ? [only] : [...M.holders(M.roleOf(E.Q, x.role)).map((y) => y.npc), ...x.also, ...x.says.map((s) => s.npc), ...x.outs.map((o) => o.npc).filter(Boolean)]);
   const quest = new Set([...here, ...E.Q.roles.flatMap((r) => M.holders(r).map((y) => y.npc)), ...E.Q.nodes.flatMap((y) => [...y.also, ...y.says.map((s) => s.npc)])]);
   const id = (d) => `${d.npc}|${d.dialog}`;
   const all = live('dialogs').filter((d) => d.variant_of == null && !x.says.some((s) => s.npc === d.npc && s.dialog === d.dialog));
@@ -492,7 +499,7 @@ function dialogPicker(x) {
   const elsewhere = (d) => placesOf(d).filter((p) => p.quest !== E.Q.id);
   const linked = (d) => inQuest.has(id(d)) || elsewhere(d).length > 0;
   const text = new Map(all.map((d) => [d, fold(`${d.text} ${npcName(d.npc)}`)]));
-  const scopes = [['here', x.t === 'start' ? 'PNJ du début' : 'PNJ de l’étape', (d) => here.has(d.npc)], ['quest', 'PNJ de la quête', (d) => quest.has(d.npc)], ['all', 'Tous les PNJ', () => true]];
+  const scopes = [['here', only ? npcName(only) : x.t === 'start' ? 'PNJ du début' : 'PNJ de l’étape', (d) => here.has(d.npc)], ['quest', 'PNJ de la quête', (d) => quest.has(d.npc)], ['all', 'Tous les PNJ', () => true]];
   const chosen = new Map();
   let scope = scopes.find(([, , f]) => all.some((d) => f(d) && !linked(d)))?.[0] ?? 'all';
   let q = '';
@@ -567,9 +574,9 @@ function stepPanel(x) {
     !start && group('Demande', chips(x, 'needs', x)),
     group('Donne', chips(x, 'gains', x)),
     dialogs(x),
-    group(x.ask ? 'Réponses du joueur' : 'Ensuite', x.ask
+    group(x.ask ? 'Au choix du joueur' : 'Ensuite', x.ask
       ? h('div', { class: 'qg-answers' }, x.outs.map((o) => answerBox(o, plain, h('div', { class: 'muted' }, `→ ${dest(o.to, ctx.nums)}`)))) : destSelect(x.outs[0], x)),
-    h('div', { class: 'qg-chips' }, btn(x.ask ? 'Réponse' : 'Poser une question ici', { small: true, icon: 'plus', onclick: () => { let o; edit(() => { o = M.ask(x); }); pick(o.id, true); } })),
+    choiceButtons(x),
     seen.length > 0 && group('Réponses vues dans le jeu', h('div', { class: 'qg-chips' }, [...new Map(seen.map((s) => [s.label, s])).values()].map((s) => h('button', {
       type: 'button', class: 'qg-item new', onclick: () => adopt(x, seen.filter((y) => y.label === s.label)),
     }, `+ ${s.label}`)))),
@@ -577,6 +584,31 @@ function stepPanel(x) {
       btn('Dupliquer', { small: true, onclick: () => { const c = M.duplicate(x); edit((Q) => { Q.nodes.push(c); x.ask = false; x.outs = [M.newOut(c.id)]; }); pick(c.id); } }),
       btn('Supprimer l’étape', { small: true, danger: true, icon: 'trash', onclick: () => edit((Q) => M.removeStep(Q, x)) })),
   ];
+}
+/** Le joueur choisit entre des réponses, des PNJ ou coffres, ou d'autres actions. */
+function choiceButtons(x) {
+  const add = (label, title, make, focus) => btn(label, { small: true, icon: 'plus', title, onclick: () => { let o; edit(() => { o = make(x); }); pick(o.id, focus); } });
+  const who = x.ask || x.t === 'start' ? [] : M.talkers(db, E.Q, x);
+  return group(x.ask ? 'Ajouter une option' : 'Ajouter un choix',
+    who.length > 1 && h('p', { class: 'muted' }, `${who.map(npcName).join(' et ')} parlent à cette étape. Si le joueur choisit entre eux, transforme-la en choix.`),
+    h('div', { class: 'qg-chips' },
+      who.length > 0 && btn('Transformer en choix', { small: true, variant: who.length > 1 ? 'primary' : 'default', title: `${who.map(npcName).join(', ')} : une option chacun, avec ses dialogues et ses récompenses`,
+        onclick: () => { let o; edit((Q) => { o = M.toChoice(db, Q, x); }); pick(who.length > 1 ? x.id : o.id); } }),
+      add('Réponse', 'Ce que le joueur répond à un PNJ', M.ask, true),
+      x.t !== 'start' && [add('PNJ ou coffre', 'Le joueur va voir un PNJ ou ouvre un coffre parmi plusieurs', (y) => { const o = M.addOption(y); o.pickNpc = true; return o; }),
+        add('Autre action', 'Ex. utiliser un objet, aller sur une carte', M.addOption, true)]));
+}
+/** Le PNJ d'une option ; proposés d'abord : ceux de la carte des autres options. */
+function npcOption(x, o) {
+  const set = (npc) => edit(() => { M.setNpc(db, o, npc); delete o.pickNpc; });
+  const used = new Set(x.outs.map((y) => y.npc).filter(Boolean));
+  const maps = new Set([...used].map((i) => get('npcs', [i])?.map).filter(Boolean));
+  const near = live('npcs').filter((n) => maps.has(n.map) && !used.has(n.id));
+  if (o.npc) return group('PNJ ou coffre', h('div', { class: 'qg-who' }, face(o.npc, 48), h('div', {}, h('a', { href: linkTo('npcs', get('npcs', [o.npc])) }, npcName(o.npc)), h('div', { class: 'muted' }, place(o.npc)), h('div', { class: 'mono muted' }, o.npc)),
+    h('button', { type: 'button', class: 'linkbtn', onclick: () => set(null) }, 'Retirer')));
+  return h('details', { open: o.pickNpc || undefined }, h('summary', {}, 'Choisir un PNJ ou un coffre'),
+    near.length > 0 && h('div', { class: 'qg-chips' }, near.map((n) => h('button', { type: 'button', class: 'qg-item new', onclick: () => set(n.id) }, '+ ', face(n.id), n.name, ' · ', place(n.id)))),
+    refPicker('npcs', null, (v) => v && set(v)));
 }
 /** Une réponse vue dans le jeu devient une réponse de l'étape ; son effet reste à dire. */
 function adopt(x, rows) {
@@ -600,15 +632,16 @@ function answerPanel(o) {
   const says = o.says.filter((s) => s.npc === who).concat(o.says.some((s) => s.npc === who) ? [] : o.says.slice(0, 1));
   return [
     h('button', { type: 'button', class: 'linkbtn', onclick: () => pick(x.id) }, `← ${x.t === 'start' ? 'Début de la quête' : `Étape ${nums[x.id]}`}`),
-    h('h2', {}, 'Réponse du joueur'),
+    h('h2', {}, o.npc ? 'Option : PNJ ou coffre' : o.says.length ? 'Réponse du joueur' : 'Option du joueur'),
+    x.t !== 'start' && !o.says.length && npcOption(x, o),
     field('Texte', h('textarea', { value: o.label, ...typing((v) => { o.label = v.replace(/[\r\n]+/g, ' '); }) })),
-    field('Ce qu’elle cause', destSelect(o, x)),
-    o.to === 'stay' ? h('p', { class: 'muted' }, 'La même question sera reposée. Cette réponse ne donne rien et ne compte pas comme un parcours.') : [group('Coûte', chips(o, 'needs', x)), group('Donne', chips(o, 'gains', x))],
-    says.length ? says.map((s) => field(`Réaction de ${npcName(s.npc)}${s.text ? '' : ' (pas encore vue)'}`, h('textarea', { value: s.text, ...typing((v) => { s.text = v; }) })))
-      : group('Réaction du PNJ', h('p', { class: 'muted' }, 'Elle s’ajoute quand le jeu a montré cette réponse.')),
+    field('Ce que ça cause', destSelect(o, x)),
+    o.to === 'stay' ? h('p', { class: 'muted' }, 'Le même choix sera proposé. Cette option ne donne rien et ne compte pas comme un parcours.') : [group('Coûte', chips(o, 'needs', x)), group('Donne', chips(o, 'gains', x))],
+    o.npc ? optionDialogs(x, o) : says.length ? says.map((s) => field(`Réaction de ${npcName(s.npc)}${s.text ? '' : ' (pas encore vue)'}`, h('textarea', { value: s.text, ...typing((v) => { s.text = v; }) })))
+      : group('Réaction du PNJ', h('p', { class: 'muted' }, 'Pour une réponse : elle s’ajoute quand le jeu l’a montrée.')),
     h('div', { class: 'qg-chips qg-last' },
       btn('Dupliquer', { small: true, onclick: () => { const c = M.duplicate(o); edit(() => { x.outs.splice(x.outs.indexOf(o) + 1, 0, c); }); pick(c.id); } }),
-      btn('Supprimer la réponse', { small: true, danger: true, icon: 'trash', onclick: () => { edit((Q) => M.removeOut(Q, o.id)); pick(x.id); } })),
+      btn('Supprimer l’option', { small: true, danger: true, icon: 'trash', onclick: () => { edit((Q) => M.removeOut(Q, o.id)); pick(x.id); } })),
   ];
 }
 
@@ -651,16 +684,16 @@ function playPanel() {
   const go = (o) => { E.trail.push(o.id); draw(); E.graph?.querySelectorAll('.qg-node.lit').forEach((n, i, all) => i === all.length - 1 && n.scrollIntoView({ block: 'nearest', inline: 'nearest' })); };
   const refuse = (o) => (e) => {
     e.currentTarget.disabled = true;
-    const said = o.says.find((s) => s.npc === speaker(at.role))?.text;
+    const said = (o.says.find((s) => s.npc === speaker(at.role)) ?? M.optionLines(at, o)[0])?.text;
     e.currentTarget.after(h('div', { class: 'qg-reply' }, said && h('blockquote', {}, said),
-      h('b', {}, o.to === 'stay' ? 'La quête n’avance pas. Reviens parler au PNJ pour répondre autre chose.' : 'Effet pas encore vu.')));
+      h('b', {}, o.to === 'stay' ? 'La quête n’avance pas. Reviens faire un autre choix.' : 'Effet pas encore vu.')));
   };
-  const said = at ? at.says.filter((s) => s.npc === speaker(at.role) || !M.holders(M.roleOf(E.Q, at.role)).some((y) => y.npc === s.npc)) : [];
+  const said = at ? M.stepLines(at).filter((s) => s.npc === speaker(at.role) || !M.holders(M.roleOf(E.Q, at.role)).some((y) => y.npc === s.npc)) : [];
   return [h('h2', {}, 'Essayer comme un joueur'),
     givers.length > 1 && select(E.version ?? givers[0].npc, givers.map((y) => [y.npc, `avec ${npcName(y.npc)} · ${refLabel('factions', y.faction ?? mapFaction(y.npc)) || refLabel('maps', get('npcs', [y.npc])?.map)}`]), (v) => { E.version = v; draw(); }),
     log.map((l) => h('p', { class: 'muted' }, `✓ ${l || '(sans texte)'}`)),
     !at ? h('p', {}, h('b', {}, 'Quête terminée')) : [h('p', {}, h('b', {}, nameOf(at))), at.needs.length > 0 && h('p', {}, `Il faut : ${at.needs.map(itemText).join(', ')}`), said.map((s) => h('blockquote', {}, s.text)),
-      at.ask ? [h('p', {}, h('b', {}, at.question || 'Que réponds-tu ?')), at.outs.map((o) => h('button', { type: 'button', class: 'qg-reply-btn', onclick: M.goes(o) ? () => go(o) : refuse(o) },
+      at.ask ? [h('p', {}, h('b', {}, at.question || (at.outs.some((o) => o.npc) ? 'Que fais-tu ?' : 'Que réponds-tu ?'))), at.outs.map((o) => h('button', { type: 'button', class: 'qg-reply-btn', onclick: M.goes(o) ? () => go(o) : refuse(o) },
         o.label || '(sans texte)', M.goes(o) && o.needs.length > 0 && h('span', { class: 'muted' }, ` (${o.needs.map(itemText).join(', ')})`)))]
         : btn(at.t === 'start' ? 'Accepter la quête' : 'Étape faite', { variant: 'primary', onclick: () => go(at.outs[0]) })],
     h('p', { class: 'muted' }, `Reçu : ${M.total(got).map(itemText).join(', ') || 'rien'}`),
@@ -707,7 +740,7 @@ function itemForm(o, key, old, x) {
       ]);
   };
   draw();
-  modal(h('h2', {}, key === 'needs' ? (o === x ? 'Ce qu’il faut' : 'Ce que coûte la réponse') : 'Ce que ça donne'), body, (close) => h('div', { class: 'actions' },
+  modal(h('h2', {}, key === 'needs' ? (o === x ? 'Ce qu’il faut' : 'Ce que coûte cette option') : 'Ce que ça donne'), body, (close) => h('div', { class: 'actions' },
     old && btn('Retirer', { danger: true, onclick: () => { close(); edit(() => { o[key].splice(o[key].findIndex((y) => y.id === old.id), 1); }); } }),
     btn('Annuler', { onclick: close }),
     btn(old ? 'Valider' : 'Ajouter', { variant: 'primary', onclick: () => {
@@ -776,7 +809,7 @@ async function save() {
   if (!ops.length) { done(); return route(); }
   if (ops.length > 200) return toast(`Trop de changements d’un coup (${ops.length} lignes, 200 au plus) : enregistre en plusieurs fois.`, true);
   const empty = E.Q.nodes.some((x) => x.ask && x.outs.some((o) => !o.label.trim()));
-  if (empty) { E.tab = 'check'; draw(); return toast('Une réponse n’a pas de texte', true); }
+  if (empty) { E.tab = 'check'; draw(); return toast('Une option n’a pas de texte', true); }
   const { quest } = M.changes(db, E.base, E.Q);
   try {
     const r = await write(ops);

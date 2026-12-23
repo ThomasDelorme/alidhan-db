@@ -9,6 +9,6 @@ trap 'rm -rf "$ctx"' EXIT
 mkdir "$ctx/scripts"
 cp sync/run.mjs sync/Dockerfile sync/docker-compose.yml "$ctx/"
 cp ../alidhan-tools/wiki/build.mjs "$ctx/"
-cp scripts/extract-alidhan-tools.ts scripts/import-alidhan-tools.ts "$ctx/scripts/"
+cp scripts/extract-alidhan-tools.ts scripts/import-alidhan-tools.ts scripts/questrows.ts "$ctx/scripts/"
 COPYFILE_DISABLE=1 tar -czf - -C "$ctx" . | ssh "$HOST" 'mkdir -p ~/alidhan-dbsync && tar -xzf - -C ~/alidhan-dbsync'
 ssh "$HOST" 'cd ~/alidhan-dbsync && test -f .env && docker compose up -d --build && sleep 3 && docker compose logs --tail 5'

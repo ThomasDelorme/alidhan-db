@@ -1604,7 +1604,7 @@ function questWalkthrough(q) {
       const own = rewards.filter((r) => r.choice === c.choice && r.option === o.option);
       const path = steps.filter((s) => s.choice === c.choice && s.option === o.option);
       return h('li', {}, c.kind === 'quiz' && (o.correct ? h('span', { class: 'ok', title: 'Bonne réponse' }, icon('check', 12)) : h('span', { class: 'muted' }, '·')),
-        h('a', { href: linkTo('quest_options', o) }, o.label),
+        h('a', { href: linkTo('quest_options', o) }, o.label), o.npc && h('span', { class: 'muted' }, ' (', npcLink(o.npc), ')'),
         own.length > 0 && [' → ', rewardList(own)],
         path.length > 0 && h('span', { class: 'muted' }, ` → étapes ${path.map((s) => shown(s.step)).join(', ')}`),
         costs.filter((x) => x.choice === c.choice && x.option === o.option).map((x) => h('span', { class: 'chip' }, 'coûte ', needText('quest_option_needs', x))),

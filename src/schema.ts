@@ -301,10 +301,11 @@ export const TABLES: Record<string, Table> = {
   },
   // `outcome`: what the answer causes. next: the quest goes on, at `next_step` if given; stay: nothing changes, the same
   // question is asked again; end: the quest ends. Empty: not seen yet (a quiz's wrong answers stay, others go on).
+  // `npc`: the option is going to that NPC or chest, and what it says and gives at this step comes with the option.
   quest_options: {
     key: ['quest', 'choice', 'option'], write: 'contributor', content: true,
     fields: {
-      quest: ref('quests'), choice: nat(), option: nat(), label: text({ required: true }), correct: { type: 'bool' },
+      quest: ref('quests'), choice: nat(), option: nat(), label: text({ required: true }), npc: ref('npcs'), correct: { type: 'bool' },
       outcome: { type: 'text', enum: ['next', 'stay', 'end'] }, next_step: nat(),
     },
     parents: [

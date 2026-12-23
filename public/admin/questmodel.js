@@ -21,7 +21,7 @@ export const node = (Q, id) => Q.nodes.find((x) => x.id === id);
 export const start = (Q) => Q.nodes[0];
 export const ownerOf = (Q, out) => Q.nodes.find((x) => x.outs.some((o) => o.id === out));
 export const goes = (o) => o.to !== '' && o.to !== 'stay';
-export const newOut = (to, label = '') => ({ id: uid(), option: null, label, to, needs: [], gains: [], says: [] });
+export const newOut = (to, label = '') => ({ id: uid(), option: null, label, npc: null, to, needs: [], gains: [], says: [] });
 export const newStep = (Q, to = 'end') => ({
   id: uid(), t: 'step', step: null, text: '', fixed: false, role: start(Q).role, also: [], needs: [], gains: [], says: [], texts: [], checks: [],
   choice: null, kind: null, question: null, ask: false, outs: [newOut(to)],
@@ -122,7 +122,7 @@ export function load(db, quest) {
         const replies = live(db, 'dialog_options').filter((r) => r.quest === quest && r.choice === c.choice && r.quest_option === o.option);
         replies.forEach((r) => base.links.push(keyOf('dialog_options', r)));
         return {
-          id: uid(), option: o.option, label: o.label, to: to(optionDest(o, c, s, steps)),
+          id: uid(), option: o.option, label: o.label, npc: o.npc ?? null, to: to(optionDest(o, c, s, steps)),
           needs: [...needs.filter(mine(o)).map(need('quest_step_needs')), ...optionNeeds.filter(mine(o)).map(need('quest_option_needs'))],
           gains: rewards.filter(mine(o)).map((r) => gain(check('quest_rewards', r))),
           says: replies.map((r) => reaction(db, r)),
@@ -275,7 +275,7 @@ export function routes(Q) {
     for (const o of open) {
       if (here.ids.includes(o.to)) continue;
       const next = {
-        steps: here.steps, names: x.ask && open.length > 1 ? [...r.names, o.label || 'Réponse sans texte'] : r.names,
+        steps: here.steps, names: x.ask && open.length > 1 ? [...r.names, o.label || 'Option sans texte'] : r.names,
         needs: [...here.needs, ...o.needs], gains: [...here.gains, ...o.gains], ids: [...here.ids, o.id],
       };
       if (o.to === 'end') out.push(next);
@@ -321,11 +321,12 @@ export function issues(db, Q) {
     if (x.t === 'step' && !x.text) out.push([x.id, `L’étape ${nums[x.id]} n’a pas de texte`]);
     for (const c of x.checks) out.push([x.id, `À vérifier : ${c.why}`]);
     if (!x.ask) continue;
-    if (x.outs.length < 2) out.push([x.id, 'Une question n’a pas deux réponses']);
-    if (x.outs.length && !x.outs.some(goes)) out.push([x.id, 'Aucune réponse ne fait avancer la quête']);
+    if (x.outs.length < 2) out.push([x.id, 'Un choix n’a pas deux options']);
+    if (x.outs.length && !x.outs.some(goes)) out.push([x.id, 'Aucune option ne fait avancer la quête']);
     for (const o of x.outs) {
-      const label = `« ${o.label || 'Réponse'} »`;
-      if (!o.label) out.push([o.id, 'Une réponse n’a pas de texte']);
+      const label = `« ${o.label || 'Option'} »`;
+      if (!o.label) out.push([o.id, 'Une option n’a pas de texte']);
+      if (o.npc && x.outs.find((p) => p.npc === o.npc) !== o) out.push([o.id, `${label} : ce PNJ est déjà une autre option`]);
       if (o.to === '') out.push([o.id, `${label} : effet pas encore vu`]);
       if (goes(o) && !o.gains.length && !o.needs.length && x.outs.some((p) => p !== o && p.to === o.to && p.gains.length)) out.push([o.id, `${label} ne donne rien, contrairement aux autres`]);
     }
@@ -360,12 +361,51 @@ export function ask(x) {
   x.outs = [newOut(x.outs[0].to), newOut('stay')];
   return x.outs[0];
 }
+/** Une option qui n'est pas une réponse : aller voir un PNJ (ou ouvrir un coffre), faire autre chose. */
+export function addOption(x) {
+  if (x.ask) return x.outs[x.outs.push(newOut('')) - 1];
+  x.ask = true;
+  x.outs = [newOut(x.outs[0].to)];
+  return x.outs[0];
+}
+export function setNpc(db, o, npc) {
+  if (npc && (!o.label.trim() || (o.npc && o.label === nameOf(db, o.npc)))) o.label = nameOf(db, npc);
+  o.npc = npc;
+}
+/** Ce que disent à cette étape les PNJ qui en sont les options, ou les autres. */
+export const optionLines = (x, o) => (o.npc ? x.says.filter((s) => s.npc === o.npc) : []);
+export const stepLines = (x) => x.says.filter((s) => !x.ask || !x.outs.some((o) => o.npc === s.npc));
+/** Les PNJ qui parlent à cette étape ; ceux d'un même rôle ou d'un même nom comptent pour un. */
+export function talkers(db, Q, x) {
+  const by = new Map();
+  for (const s of x.says) {
+    const who = Q.roles.find((r) => r.npcs.length > 1 && holders(r).some((y) => y.npc === s.npc))?.id ?? nameOf(db, s.npc);
+    if (!by.has(who)) by.set(who, s.npc);
+  }
+  return [...by.values()];
+}
+/** Chaque PNJ qui parle à cette étape devient une option, avec les gains que son dialogue annonce (seul : tous). */
+export function toChoice(db, Q, x) {
+  const { to } = x.outs[0];
+  const npcs = talkers(db, Q, x);
+  x.ask = true;
+  x.outs = npcs.map((npc) => {
+    const o = newOut(to);
+    setNpc(db, o, npc);
+    const said = optionLines(x, o).flatMap((s) => gainsIn(db, s.text));
+    const own = x.gains.filter((g) => npcs.length === 1 || said.some((y) => y.kind === g.kind && y.target === g.target && (y.quantity ?? 1) === (g.quantity ?? 1)));
+    o.gains = own;
+    x.gains = x.gains.filter((g) => !own.includes(g));
+    return o;
+  });
+  return x.outs[0];
+}
 /** Copie sans identité : une nouvelle ligne à l'enregistrement. */
 export function duplicate(x) {
   const c = copy(x);
   const list = [c, ...c.needs, ...c.gains, ...c.says, ...(c.texts ?? []), ...(c.outs ?? []).flatMap((o) => [o, ...o.needs, ...o.gains])];
   for (const y of list) { y.id = uid(); if ('n' in y) { y.n = null; y.old = false; } }
-  if (c.outs) { Object.assign(c, { step: null, choice: null, says: [], checks: [] }); c.outs.forEach((o) => { o.option = null; o.says = []; }); } else Object.assign(c, { option: null, says: [] });
+  if (c.outs) { Object.assign(c, { step: null, choice: null, says: [], checks: [] }); c.outs.forEach((o) => { o.option = null; o.says = []; }); } else Object.assign(c, { option: null, npc: null, says: [] });
   return c;
 }
 /** Réunit deux étapes dites par deux PNJ : la seconde disparaît, son texte et ses dialogues passent sur la première. */
@@ -514,7 +554,8 @@ export function changes(db, base, Q0) {
     items(x);
     if (!x.ask) continue;
     x.choice ??= nextChoice();
-    const kind = x.kind && !(x.kind !== 'path' && x.outs.some((o) => o.to === '')) ? x.kind : 'path';
+    const reward = x.outs.some((o) => o.npc) && x.outs.every((o) => o.to === x.outs[0].to);
+    const kind = x.outs.some((o) => o.to === '') ? 'path' : reward && x.kind !== 'quiz' ? 'pick' : x.kind ?? 'path';
     put('quest_choices', [quest, x.choice], { step: x.step, kind, question: x.question || null });
     const nextOption = next('quest_options', 'option', x.outs.map((o) => o.option), (r) => r.choice === x.choice);
     const from = rows.find((y) => y.x === x) ?? null;
@@ -529,7 +570,7 @@ export function changes(db, base, Q0) {
         if (kind === 'quiz') lands.correct = to === 'stay' ? 0 : 1;
         else if (old?.correct != null) lands.correct = null;
       }
-      put('quest_options', [quest, x.choice, o.option], { label: o.label.trim(), ...lands });
+      put('quest_options', [quest, x.choice, o.option], { label: o.label.trim(), npc: o.npc, ...lands });
       items(x, o);
       for (const s of o.says) {
         const row = find(db, 'dialog_options', [s.npc, s.from, s.option_id]);

@@ -208,7 +208,7 @@ Une ligne par lien : ajouter un lien n'écrase jamais celui d'un autre.
 | `quest_step_npcs` | étape + PNJ | les autres PNJ d'une étape qui en a plusieurs |
 | `quest_step_needs` | étape + n° de besoin | objet à apporter, monstre à tuer, XP, or, PA, PM ou honneur à payer ; quantité ; classe ou option dont il dépend |
 | `quest_choices` | quête + n° de choix | étape qu'il termine (vide : en acceptant la quête) ; sorte : `path` (change la suite), `quiz` (une bonne réponse, les autres font recommencer), `pick` (récompense au choix) ; question |
-| `quest_options` | choix + n° d'option | libellé ; bonne réponse (quiz) ; `outcome` : ce qu'elle cause ; étape suivante |
+| `quest_options` | choix + n° d'option | libellé ; `npc` : le PNJ à voir ou le coffre à ouvrir, si l'option en est un ; bonne réponse (quiz) ; `outcome` : ce qu'elle cause ; étape suivante |
 | `quest_option_needs` | option + n° de besoin | ce que coûte la réponse : comme `quest_step_needs` |
 | `quest_rewards` | quête + n° de récompense | XP, or, PA, PM, honneur, objet, compétence, classe, accès à une carte ou quête débloquée (`quest`) ; quantité ; étape qui la donne (vide : en acceptant la quête) ; option, classe ou faction dont elle dépend ; tirage au sort ; `quest_item` : objet donné pour la quête elle-même (une lettre à porter), pas une récompense gardée |
 | `quest_prereqs` | quête + autre quête | `requires` : quête à finir avant ; `excludes` : prendre l'une ferme l'autre ; raison |
@@ -223,6 +223,10 @@ et donne des récompenses quand elle est terminée.
   étape vue seulement par des personnages ayant pris la même réponse est de ce chemin (à vérifier).
 - **Effet d'une réponse** (`outcome`) : `next` fait avancer (vers `next_step`, sinon l'étape suivante), `end` termine
   la quête, `stay` ne change rien : la question sera reposée, et ce n'est pas un parcours. Vide : pas encore vu.
+- **Choix sans dialogue** (« Noir et blanc » : deux coffres, une seule clef) : une option peut être une réponse, un PNJ
+  ou une autre action. Un coffre est un PNJ du jeu. Avec `npc`, ce que ce PNJ dit (`dialog_places`) et donne à cette
+  étape va avec l'option ; l'import d'alidhan-tools y range seul ses récompenses. Plusieurs PNJ à une même étape ne
+  prouvent pas un choix : seule une personne le dit.
 - **Numéro d'étape** : c'est son identité, il ne change jamais ; les outils et les dialogues s'y réfèrent. L'ordre de
   lecture est dans `position`.
 - **Plusieurs PNJ pour une même quête** (les gardes de Merulik, un par faction) : un rôle tenu par plusieurs PNJ. Le

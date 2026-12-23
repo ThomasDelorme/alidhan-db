@@ -4,6 +4,7 @@
 // Usage: DB_URL=https://… DB_TOKEN=adb_… node scripts/import-alidhan-tools.ts <data.json> <extras.json> [mobs.json] --seen-at=<ISO> [--dry|--preview]
 // `--seen-at`: when the newest record of the export was seen. Sent as an import: the server keeps what a person corrected.
 import { readFileSync } from 'node:fs';
+import { numberQuestRows } from './questrows.ts';
 
 const args = process.argv.slice(2);
 const dry = args.includes('--dry');
@@ -156,9 +157,9 @@ const npc = (key: string) => {
   put('npcs', { id: key }, { name, map_icon: x.npcs[key], person: d.npcNames[key] ? slug(name) : undefined });
   return key;
 };
-// Keyed by the game's id (`20`), by the slug of the name until it is seen; then moved.
 // A quest can name an NPC never met, so without its game id: left out until it is seen.
 const known = (keys?: string[]) => (keys ?? []).filter((k) => /^[A-Za-z]+:[0-9]+$/.test(k));
+// Keyed by the game's id (`20`), by the slug of the name until it is seen; then moved.
 const skillMoves = new Map<string, string>();
 const skill = (name: string) => {
   const rank = / (I|II|III|IV|V|VI)$/.exec(name);
@@ -340,6 +341,8 @@ for (const r of d.recipes) {
 const RESOURCES = ['xp', 'gold', 'ap', 'mp', 'honor'];
 const skillName = new Map<string, string>(d.skills.map((s: any) => [s.name.toLowerCase(), s.name]));
 const questReport: string[] = [];
+// The NPC each reward comes from, by its quest and number.
+const givers = new Map<string, string>();
 const choiceKind = (labels: string[]) => {
   if (labels.some((l) => /r[ée]p[ée]ter/i.test(l))) return 'quiz';
   const first = labels.map((l) => l.split(/\s+/)[0].toLowerCase());
@@ -386,6 +389,7 @@ for (const q of d.quests) {
   let reward = 0;
   const give = (r: any, where: Record<string, unknown>, trusted = false, from?: string) => {
     if (!r) return;
+    const first = reward;
     for (const f of RESOURCES) {
       const v = r.res?.[f] ?? r[f];
       if (!(v > 0) || (!trusted && ['ap', 'mp', 'honor'].includes(f) && r.src?.[f] !== 'lu')) continue;
@@ -403,13 +407,14 @@ for (const q of d.quests) {
       if (name) put('quest_rewards', { quest: id, reward: reward++ }, { kind: 'skill', target: skill(name), ...where });
       else questReport.push(`${q.name} : récompense non classée « ${o} »`);
     }
+    if (from) for (let n = first; n < reward; n++) givers.set(JSON.stringify([id, n]), from);
   };
   // Gains typed by hand in the tool replace what was read for the fixed rewards.
   if (q.manualGains) give(q.manualGains, {}, true);
   let choice = 0;
   for (const g of q.rewardGroups ?? []) {
     if (g.kind === 'fixed') {
-      if (!q.manualGains) give(g.reward, { step: at(g.step) });
+      if (!q.manualGains) give(g.reward, { step: at(g.step) }, false, g.npc);
     } else if (g.kind === 'choice') {
       const c = choice++;
       const kind = choiceKind(g.branches.map((b: any) => b.label ?? ''));
@@ -534,6 +539,22 @@ if (alias.size) {
 const ordered = (m: typeof rows) => [...m.values()]
   .sort((a, b) => TABLE_ORDER.indexOf(a.table) - TABLE_ORDER.indexOf(b.table))
   .map((r) => (Object.keys(r.set).length ? r : { table: r.table, key: r.key }));
+if (url) {
+  const withDeleted = { ...live };
+  for (const t of ['quest_rewards', 'quest_choices', 'quest_options']) {
+    withDeleted[t] = [];
+    for (let after = 0, more = true; more;) {
+      const page: any = await (await fetch(`${url}/v1/tables/${t}?deleted=1&limit=5000&after=${after}`)).json();
+      withDeleted[t].push(...page.rows);
+      ({ next: after, more } = page);
+    }
+  }
+  const newId = new Map([...[...moves].map(([a, b]) => [`items|${a}`, b]), ...[...skillMoves].map(([a, b]) => [`skills|${a}`, b]), ...[...questMoves].map(([a, b]) => [`quests|${a}`, b])] as [string, string][]);
+  const moved = (table: string, id: string) => { const k = kept(table, [id])[0] as string; return newId.get(`${table}|${k}`) ?? k; };
+  const numbered = numberQuestRows([...rows.values()] as any, withDeleted, 'alidhan-tools', (o) => givers.get(JSON.stringify([o.key.quest, o.key.reward])), moved);
+  rows.clear();
+  for (const r of numbered) rows.set(r.table + JSON.stringify(r.key), r);
+}
 const ops = ordered(rows);
 const counts: Record<string, number> = {};
 for (const o of ops) counts[o.table] = (counts[o.table] ?? 0) + 1;

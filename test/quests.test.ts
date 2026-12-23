@@ -4,6 +4,7 @@ import { TABLES } from '../src/schema';
 import { admin, call, contributor, reset, write } from './helpers';
 // @ts-expect-error plain JS, shared with the admin page
 import * as M from '../public/admin/questmodel.js';
+import { numberQuestRows, type Op } from '../scripts/questrows';
 
 let root: string;
 let tool: { id: number; token: string };
@@ -253,5 +254,83 @@ describe('the quest graph', () => {
     s.Q.mapped = null;
     await save(s.db, s.base, s.Q);
     expect(await row('quests', 'id = ?', 'w')).toMatchObject({ mapped: null });
+  });
+});
+
+describe('a choice between two chests', () => {
+  const POTION = 'Vous ouvrez le coffre.\n\nVous recevez 300 PM.\nVous recevez 100 PA.\nVous recevez potion de vie x30.';
+  const gain = (reward: number, set: object) => ({ table: 'quest_rewards', key: { quest: '37', reward }, set });
+  beforeEach(async () => {
+    await ok([npc('questNpc:138', 'Ohrmazd'), npc('questNpc:23', 'Coffre Potion'), npc('questNpc:24', 'Coffre Dose'), { table: 'items', key: { id: 'potion' }, set: { name: 'Potion de vie' } },
+      { table: 'quests', key: { id: '37' }, set: { name: 'Noir et blanc' } }, { table: 'quest_givers', key: { quest: '37', npc: 'questNpc:138' } },
+      step('37', 3, { text: 'Déverrouiller le coffre de votre choix.' }), step('37', 4, { text: 'Retourner parler à Ohrmazd.', npc: 'questNpc:138' }),
+      { table: 'dialogs', key: { npc: 'questNpc:23', dialog: { text: POTION } } }, { table: 'dialog_places', key: { npc: 'questNpc:23', dialog: { text: POTION }, quest: '37' }, set: { step: 3 } }]);
+    await imported([gain(2, { step: 3, kind: 'ap', quantity: 100 }), gain(3, { step: 3, kind: 'mp', quantity: 300 }), gain(4, { step: 3, kind: 'item', target: 'potion', quantity: 30 }), gain(5, { step: 4, kind: 'gold', quantity: 7000 })], 'alidhan-tools');
+  });
+  const split = async () => {
+    const s: any = await open('37');
+    const x = s.Q.nodes[1];
+    const potion = M.toChoice(s.db, s.Q, x);
+    expect(potion).toMatchObject({ label: 'Coffre Potion', npc: 'questNpc:23', to: s.Q.nodes[2].id });
+    expect([x.gains.length, potion.gains.length, M.stepLines(x).length, M.optionLines(x, potion).length]).toEqual([0, 3, 0, 1]);
+    const dose = M.addOption(x);
+    M.setNpc(s.db, dose, 'questNpc:24');
+    return { ...s, dose };
+  };
+  // What the tool sends once the other chest was opened: its rewards come in the middle.
+  const opened = async () => {
+    const db = await database();
+    const live = Object.fromEntries(Object.keys(TABLES).map((t) => [t, db.rows(t)]));
+    const [from, all] = [new Map<string, string>(), [
+      gain(2, { step: 3, kind: 'ap', quantity: 50 }), gain(3, { step: 3, kind: 'ap', quantity: 100 }), gain(4, { step: 3, kind: 'mp', quantity: 300 }),
+      gain(5, { step: 3, kind: 'item', target: 'potion', quantity: 30 }), gain(6, { step: 4, kind: 'gold', quantity: 7000 })] as Op[]];
+    all.forEach((o, i) => from.set(String(o.key.reward), ['questNpc:24', 'questNpc:23', 'questNpc:23', 'questNpc:23', 'questNpc:138'][i]));
+    return numberQuestRows(all, live, 'alidhan-tools', (o) => from.get(String(o.key.reward)), (_t, id) => id);
+  };
+
+  it('is one option per chest, each with its rewards', async () => {
+    let s = await split();
+    s = await save(s.db, s.base, s.Q);
+    expect(await row('quest_options', 'quest = ? AND option = 1', '37')).toMatchObject({ label: 'Coffre Dose', npc: 'questNpc:24', outcome: null });
+    expect(await row('quest_rewards', 'quest = ? AND reward = 4', '37')).toMatchObject({ choice: 0, option: 0 });
+    const dose = s.Q.nodes[1].outs[1];
+    dose.to = s.Q.nodes[2].id;
+    s = await save(s.db, s.base, s.Q);
+    expect(await row('quest_choices', 'quest = ?', '37')).toMatchObject({ kind: 'pick', step: 3 });
+    expect(paths(s.Q).map((p: any) => p.names)).toEqual([['Coffre Potion'], ['Coffre Dose']]);
+    expect(paths(s.Q)[1].gains).toEqual([[7000, 'gold']]);
+  });
+
+  it('gets the rewards of the other chest from the import, without moving the known ones', async () => {
+    const { db, base, Q } = await split();
+    await save(db, base, Q);
+    const sent = await opened();
+    expect(sent.map((o) => [o.key.reward, o.set.option ?? null, o.set.quantity])).toEqual([[7, 1, 50], [2, 0, 100], [3, 0, 300], [4, 0, 30], [5, null, 7000]]);
+    await imported(sent as any, 'alidhan-tools', '2099-01-01T00:00:00.000Z');
+    expect((await opened()).map((o) => o.key.reward)).toEqual([7, 2, 3, 4, 5]);
+    const s: any = await open('37');
+    expect(s.Q.nodes[1].outs.map((o: any) => M.total(o.gains).map((g: any) => g.quantity))).toEqual([[100, 300, 30], [50]]);
+  });
+
+  it('keeps known rewards in place before anyone made it a choice', async () => {
+    expect((await opened()).map((o) => [o.key.reward, o.set.option ?? null])).toEqual([[7, null], [2, null], [3, null], [4, null], [5, null]]);
+  });
+
+  it('gives a dialogue choice found later its own number', async () => {
+    const { db, base, Q } = await split();
+    await save(db, base, Q);
+    const now = await database();
+    const live = Object.fromEntries(Object.keys(TABLES).map((t) => [t, now.rows(t)]));
+    const ops: Op[] = [{ table: 'quest_choices', key: { quest: '37', choice: 0 }, set: { kind: 'path', step: 4 } },
+      { table: 'quest_options', key: { quest: '37', choice: 0, option: 0 }, set: { label: 'Oui' } }, gain(0, { step: 4, choice: 0, option: 0, kind: 'xp', quantity: 5 }) as Op];
+    const sent = numberQuestRows(ops, live, 'alidhan-tools', () => undefined, (_t, id) => id);
+    expect(sent.map((o) => o.key.choice ?? o.set.choice)).toEqual([1, 1, 1]);
+  });
+
+  it('recognises a reward a person corrected', async () => {
+    await ok([gain(5, { quantity: 8000, step: 3 })]);
+    const send = async () => imported([gain(5, { step: 4, kind: 'gold', quantity: 7000 })], 'alidhan-tools');
+    await send();
+    expect((await opened()).at(-1)!.key.reward).toBe(5);
   });
 });
