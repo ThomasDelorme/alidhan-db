@@ -157,6 +157,8 @@ const npc = (key: string) => {
   return key;
 };
 // Keyed by the game's id (`20`), by the slug of the name until it is seen; then moved.
+// A quest can name an NPC never met, so without its game id: left out until it is seen.
+const known = (keys?: string[]) => (keys ?? []).filter((k) => /^[A-Za-z]+:[0-9]+$/.test(k));
 const skillMoves = new Map<string, string>();
 const skill = (name: string) => {
   const rank = / (I|II|III|IV|V|VI)$/.exec(name);
@@ -355,9 +357,9 @@ for (const q of d.quests) {
   const id = quest(q.name);
   const steps = q.steps ?? [];
   const at = (s: number | null | undefined) => (s == null || s < 0 || !steps.length ? undefined : Math.min(s, steps.length - 1));
-  for (const g of q.givers ?? []) put('quest_givers', { quest: id, npc: npc(g) });
+  for (const g of known(q.givers)) put('quest_givers', { quest: id, npc: npc(g) });
   steps.forEach((s: any, step: number) => {
-    const [main, ...others] = s.npcs ?? [];
+    const [main, ...others] = known(s.npcs);
     // A step of one path only carries the choice and the option leading to it.
     put('quest_steps', { quest: id, step }, {
       text: s.text, npc: main ? npc(main) : undefined, choice: s.path?.choice, option: s.path?.option,
@@ -382,7 +384,7 @@ for (const q of d.quests) {
   });
 
   let reward = 0;
-  const give = (r: any, where: Record<string, unknown>, trusted = false) => {
+  const give = (r: any, where: Record<string, unknown>, trusted = false, from?: string) => {
     if (!r) return;
     for (const f of RESOURCES) {
       const v = r.res?.[f] ?? r[f];
